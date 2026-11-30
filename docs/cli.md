@@ -78,7 +78,7 @@ xemfg install "/path/to/game.exe"
 
 The install builds a plan before changing the game or its launch options. The plan lists files to add or replace, the proxy name, INI changes, launch-option changes, and backups. `--dry-run` stops after the preview and skips component downloads. A normal install asks for confirmation unless `--yes` is passed.
 
-For a single-game install in an interactive terminal, `install` offers the FSR4 DLL picker unless you pass `--fsr4` or `--yes`. For frame generation, the CLI uses a supported live or recorded input before falling back to an admitted recommendation. Pass `--input` to choose explicitly, including when the game requires an explicit input. For unattended runs, pass `--yes` plus any choice flags you need.
+For a single-game install in an interactive terminal, `install` offers the FSR4 DLL picker unless you pass `--fsr4` or `--yes`. This is the advanced CLI behavior: the picker and explicit choices remain available even when only the nightly DLL fits. The TUI limits its FSR4 picker to a resolved AMD render GPU. For frame generation, the CLI uses a supported live or recorded input before falling back to an admitted recommendation. Pass `--input` to choose explicitly, including when the game requires an explicit input. For unattended runs, pass `--yes` plus any choice flags you need.
 
 ```sh
 xemfg install ff16 --input FSRFG
@@ -90,7 +90,7 @@ xemfg install ff16 --dmfg-target 120
 
 `--input` accepts `FSRFG`, `FSRFG30`, `DLSSG`, or `Upscaler`. `--proxy` accepts `dxgi.dll`, `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll`, or `winhttp.dll`. On a new install, if another mod owns the default proxy, the CLI can ask for a free name or take the first free one with `--yes` or non-terminal input. Pass `--proxy` to choose a specific free name. `--fsr4` choices, GPU fit, and the DLL fallback rules are in [Configuration](configuration.md). `--dmfg-target` sets and records the Dynamic MFG target. A new install defaults to 171 unless you changed the machine default. `--replace-kept` is needed to replace an FSR4 DLL that a managed install has recorded as kept.
 
-In the TUI, a single **Install selected** run offers the frame-generation input when the evidence supports a choice, then the FSR4 DLL picker, then the plan. **Dry run** uses applicable saved choices and defaults without opening those pickers. To preview explicit choices, use the CLI with `--dry-run` and `--input` or `--fsr4`. The CLI preview can still prompt for choices you leave unspecified.
+In the TUI, a single **Install selected** run offers the frame-generation input when the evidence supports a choice, then the FSR4 DLL picker only when the resolved render GPU is AMD with suitable choices, then the plan. NVIDIA, Intel, unknown, stale, and unresolved selections skip that picker and use the automatic default or fallback. **Dry run** uses applicable saved choices and defaults without opening those pickers. To preview explicit choices, use the CLI with `--dry-run` and `--input` or `--fsr4`. The CLI preview can still prompt for choices you leave unspecified.
 
 ### Install every eligible game
 
@@ -157,7 +157,7 @@ Set the default for new installs with:
 xemfg config set fsr4 official
 ```
 
-The TUI **Installed** tab has an FSR4 DLL picker and a confirmed plan for one game. It does not offer the `--all` form or a `--replace-kept` control; use the CLI to replace a kept DLL.
+The TUI **Installed** tab has an FSR4 DLL picker and a confirmed plan for one game when the resolved render GPU is an eligible AMD card; the action is hidden otherwise. It does not offer the `--all` form or a `--replace-kept` control; use the CLI to replace a kept DLL or to set a choice on another GPU.
 
 ## GPU and machine settings
 
@@ -172,7 +172,7 @@ xemfg gpu --clear-override
 
 An override changes the FSR4 profile only. It does not change the physical GPU vendor used for frame-generation priority, DLSSG eligibility, or spoof proposals. XeMFG Helper warns when an override disagrees with detection, because DLLs and settings meant for another GPU can crash a game or show a black picture.
 
-When several GPUs are present and no adapter has been recorded, an install, update, repair, or FSR4 operation can ask which GPU to use. The answer is used for that operation and, when the plan runs, its PCI slot is saved as the adapter choice. A dry run or a cancelled plan does not save it. This picker chooses the adapter; it does not set a profile override. Use `xemfg gpu --pick` when you want to choose outside an operation. A stale recorded card is reported instead of silently replaced.
+When several GPUs are present and no adapter has been recorded, an install, update, repair, or FSR4 operation can ask which GPU to use. A fresh single-game TUI install asks before it decides whether to show its FSR4 controls, and the TUI hides those controls until the adapter is resolved. The answer is used for that operation and, when the plan runs, its PCI slot is saved as the adapter choice. A dry run or a cancelled plan does not save it. This picker chooses the adapter; it does not set a profile override. Use `xemfg gpu --pick` when you want to choose outside an operation. A stale recorded card is reported instead of silently replaced.
 
 Machine settings:
 

@@ -19,6 +19,7 @@ from textual.worker import get_current_worker
 
 from ..core.context import Context, RootError
 from ..core.gpu import GpuChoice
+from ..core.manifest import ManifestError
 from ..core.models import Game, Tier
 from ..core.ops import apply
 from ..core.ops.common import OpError
@@ -45,6 +46,52 @@ def short_reason(r) -> str:
     if "no D3D12" in why:
         return "✗ no DX12"
     return "✗ nothing to hook"
+
+
+def fsr4_choices_available(ctx: Context, gpu_choice: GpuChoice | None = None, *, game: Game | None = None,
+                           for_install: bool = False) -> bool:
+    """True when the selected render adapter is physically AMD and this operation has an FSR4 DLL.
+
+    The PCI vendor is what counts: a profile override changes the FSR4 class, not the card. Unknown,
+    stale and unresolved selections are not assumed to be AMD. cyboman's archive is resolved against the
+    same target versions as the picker: the game's recorded release for a swap, the newest for an install.
+    Only manifest metadata is read here, so deciding whether to show the picker never downloads a DLL.
+    """
+    from ..core import fsr4
+
+    try:
+        sel = ctx.gpu_selection(gpu_choice.slot if gpu_choice is not None else "")
+        g = sel.gpu
+        if g is None or not g.amd or g.profile.model is None:
+            return False
+        if not for_install:  # a swap follows the installed game's recorded release
+            if game is None:
+                return False
+            st = ctx.state(apply.require_exe(game))
+        else:
+            st = None  # install always targets the newest release, whatever the game has recorded
+        versions = apply.target_versions(ctx, st, apply.Request(mode="install" if for_install else "swap"))
+        # The picker composes its target even when a compatible official DLL exists.
+        target = ctx.manifest.compose(versions)
+        if fsr4.newest_official(g.profile, manifest=ctx.manifest) is not None:
+            return True
+        fam = target.families.get(g.profile.cyboman or "")
+        return bool(fam and fam.dlls)
+    except Exception:  # a missing game, stale state or broken manifest hides the action, never crashes the TUI
+        return False
+
+
+def resolve_operation_gpu(ctx: Context, game: Game, req: apply.Request) -> bool:
+    """Resolve a hybrid's render adapter once, through the core picker, before FSR4 visibility.
+
+    The answer stays in the operation's request (and its GpuChoice) for planning and execution.
+    False means the picker was cancelled; nothing is persisted.
+    """
+    try:
+        apply._resolve_gpu_hint(ctx, req, game, [])
+    except OpError:
+        return False
+    return True
 
 
 class TuiUI:
@@ -362,6 +409,7 @@ class XemfgApp(App):
         self.query_one("#log", RichLog).border_title = "Log"
         self.query_one("#progress", ProgressBar).update(total=1, progress=0)
         self.ctx = self._ctx_factory(TuiUI(self)) if self._ctx_factory else Context.default(TuiUI(self))
+        self.update_fsr4_action()
         self.load_library()
         self.quiet_check()
 
@@ -544,7 +592,7 @@ class XemfgApp(App):
                 self.ctx.ensure_exe(g)
                 # several games: a taken proxy name gets the first free one (the plan says so); one game: asks
                 req = apply.Request(auto_proxy=len(games) > 1 or dry, gpu_choice=picked)
-                if len(games) == 1 and not dry:  # one game: evidence-based FG input, then its FSR4 DLL
+                if len(games) == 1 and not dry:  # one game: FG input, then its GPU, then its FSR4 DLL
                     from ..core.ops import fgstatus
 
                     try:
@@ -560,19 +608,25 @@ class XemfgApp(App):
                                 return
                             req.fg_input = chosen_input
                             req.force_tier = True  # the user explicitly chose this input
-                    from ..core.ops.fsr4swap import pick
-
-                    try:
-                        chosen = pick(self.ctx, g, for_install=True, gpu_choice=picked)
-                    except OpError as e:
-                        self.post_log(f"[$warning]{e}[/]")
-                        chosen = ""
-                    if chosen is None:
+                    # a hybrid needs its render adapter chosen before FSR4 visibility can be decided
+                    if not resolve_operation_gpu(self.ctx, g, req):
                         self.post_log("install cancelled")
                         self.install_requests = {}
                         return
-                    if chosen:
-                        req.fsr4, req.fsr4_explicit = chosen, chosen != "keep"
+                    if fsr4_choices_available(self.ctx, picked, game=g, for_install=True):
+                        from ..core.ops.fsr4swap import pick
+
+                        try:
+                            chosen = pick(self.ctx, g, for_install=True, gpu_choice=picked)
+                        except OpError as e:
+                            self.post_log(f"[$warning]{e}[/]")
+                            chosen = ""
+                        if chosen is None:
+                            self.post_log("install cancelled")
+                            self.install_requests = {}
+                            return
+                        if chosen:
+                            req.fsr4, req.fsr4_explicit = chosen, chosen != "keep"
                 self.install_requests[g.key] = req
                 self.post_log(f"planning {g.title} ...")
                 prep = apply.build(self.ctx, g, req, dry_run=dry)
@@ -649,6 +703,28 @@ class XemfgApp(App):
         t.border_title = f"Installed ({len(rows)})"
         self.fill_table(t, [("game", "game"), ("health", "health"), ("set", "set"), ("fsr4 dll", "fsr4 dll"),
                             ("proxy", "proxy"), ("launcher", "launcher")], rows)
+        self.update_fsr4_action()
+
+    def update_fsr4_action(self) -> None:
+        """Show the FSR4 selection action only for the highlighted installed game on a fitting adapter."""
+        if self.ctx is None:
+            return
+        g = self._installed_selection()
+        self.query_one("#fsr4-swap", Button).display = (
+            g is not None and fsr4_choices_available(self.ctx, game=g, for_install=False))
+
+    def _installed_selection(self) -> Game | None:
+        """The highlighted Installed row's game, or None when there is no usable row or game."""
+        t = self.query_one("#installed-table", DataTable)
+        if t.row_count == 0 or not (0 <= t.cursor_row < t.row_count):
+            return None
+        try:
+            key = t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value
+            if not isinstance(key, str):
+                return None
+            return self.ctx.installed_game(key) if key.startswith("root:") else self.ctx.library().by_key(key)
+        except Exception:  # a stale cursor or a game whose launcher entry vanished is not a crash
+            return None
 
     # ---------------------------------------------------------------- details pane
     def _cursor_key(self) -> tuple[str, str] | None:
@@ -738,20 +814,22 @@ class XemfgApp(App):
         box.scroll_home(animate=False)
 
     @on(DataTable.RowHighlighted, ".panel")
-    def on_row_highlighted(self) -> None:
+    def on_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         self.show_notes()
+        if event.data_table.id == "installed-table":
+            self.update_fsr4_action()
 
     @on(TabbedContent.TabActivated)
     def on_tab_activated(self) -> None:
         self.show_notes()
+        self.update_fsr4_action()
 
     def _selected_installed(self) -> Game | None:
         t = self.query_one("#installed-table", DataTable)
         if t.row_count == 0:
             self.post_log("nothing installed")
             return None
-        key = t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value
-        g = self.ctx.installed_game(key) if key.startswith("root:") else self.ctx.library().by_key(key)
+        g = self._installed_selection()
         if g is None:
             self.post_log("[$error]that game is no longer listed by its launcher; see Cleanup > Prune[/]")
         return g
@@ -765,8 +843,15 @@ class XemfgApp(App):
     @on(Button.Pressed, "#fsr4-swap")
     def btn_fsr4_swap(self) -> None:
         g = self._selected_installed()
-        if g:
-            self.fsr4_swap(g)
+        if g is None:
+            self.update_fsr4_action()
+            return
+        if not fsr4_choices_available(self.ctx, game=g, for_install=False):  # a stale or ineligible click
+            self.update_fsr4_action()
+            self.post_log("[$warning]FSR4 DLL choices need an AMD render GPU with a fitting FSR4 DLL; "
+                          "the advanced CLI can still set one explicitly (xemfg fsr4)[/]")
+            return
+        self.fsr4_swap(g)
 
     @on(Button.Pressed, "#fg-input")
     def btn_fg_input(self) -> None:
@@ -804,8 +889,8 @@ class XemfgApp(App):
         picked = GpuChoice()  # scoped to this swap, from picker through preview and execution
         try:
             choice = pick(self.ctx, g, gpu_choice=picked)
-        except OpError as e:
-            self.post_log(f"[$error]{e}[/]")
+        except (OpError, ManifestError) as e:
+            self.post_log(f"[$error]{escape(str(e))}[/]")
             return
         if choice is None:
             return

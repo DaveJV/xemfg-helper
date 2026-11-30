@@ -86,7 +86,7 @@ For a Steam game, select a Proton compatibility tool in the game's properties an
 The Library tab lists the games XeMFG Helper found in Steam, Faugus Launcher, and your custom directories. Each row shows a compatibility tier, a detected frame-generation input, and install status.
 
 1. Select the game. `Space` marks it for install. Type in the filter field to narrow the list by name, tier, or source. If the game is not listed, add its folder or a library folder under **Custom Directories**. For an unusual layout that still does not resolve, the [advanced command-line guide](cli.md) explains passing an executable path.
-2. Choose **Install selected**. For one game, XeMFG Helper offers the frame-generation input when the evidence calls for a choice, then the FSR4 DLL picker. On a new install, it asks for a free proxy name if the default belongs to another mod and a free name is available. It downloads and verifies any missing components while it prepares the plan.
+2. Choose **Install selected**. For one game, XeMFG Helper offers the frame-generation input when the evidence calls for a choice, then the FSR4 DLL picker when the resolved render GPU is AMD with suitable DLLs. NVIDIA and Intel setups skip that picker and use the automatic DLL default or fallback. On a new install, it asks for a free proxy name if the default belongs to another mod and a free name is available. It downloads and verifies any missing components while it prepares the plan.
 3. Review the plan. It lists the files to add or replace, the proxy name, INI changes, launch-option changes, and backups. A warning appears if another mod owns the proxy name or a component mix is unverified.
 4. Choose **Install**. XeMFG Helper writes the files and records the install.
 

@@ -62,7 +62,7 @@ Frame generation from an upscaler input can ghost the HUD because there is no HU
 
 For DLSSG, an explicit switch does not guarantee spoof keys. XeMFG Helper proposes them only for a verified pairing, DirectX 12 or Vulkan evidence, and a resolved AMD or NVIDIA physical GPU. The FSR4 profile override does not change the vendor decision. If the game still does not generate frames, re-read the input report; the advanced CLI has the full listing. [Configuration](configuration.md) gives the exact conditions.
 
-If an FSR4 DLL looks wrong, or the game reports an unsupported GPU path or shows a black picture, open **Installed** > **FSR4 DLL** and compare the installed choice with the picker's trade-offs. A DLL meant for another GPU can crash the game or render nothing. The [advanced CLI guide](cli.md) covers the read-only FSR4 comparison, including choices that do not fit. The **Updates** tab also compares installed FSR4 versions with upstream. [Configuration](configuration.md) explains the fit and fallback rules.
+If an FSR4 DLL looks wrong, or the game reports an unsupported GPU path or shows a black picture, open **Installed** > **FSR4 DLL** on an AMD render GPU and compare the installed choice with the picker's trade-offs. The action is hidden on NVIDIA, Intel, unresolved or stale adapters, and AMD profiles without compatible choices; the advanced CLI still lists and sets FSR4 choices there. A DLL meant for another GPU can crash the game or render nothing. The [advanced CLI guide](cli.md) covers the read-only FSR4 comparison, including choices that do not fit. The **Updates** tab also compares installed FSR4 versions with upstream. [Configuration](configuration.md) explains the fit and fallback rules.
 
 ## The game crashes or hangs
 

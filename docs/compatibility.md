@@ -62,7 +62,7 @@ Read a pass as a reason to install and test, not as a support guarantee. The Lib
 
 Two ideas are often confused. The physical GPU vendor comes from the PCI vendor ID and is used for frame-generation policy: AMD, NVIDIA, Intel, or unresolved. The FSR4 profile is XeMFG Helper's classification of what the GPU can run for FSR4 upscaling. The vendor decides the input order and DLSSG eligibility. The profile decides which FSR4 model and DLL choices fit.
 
-AMD chips are identified from the graphics core version the `amdgpu` driver exposes under `/sys/class/drm`; NVIDIA and Intel cards are identified by PCI vendor. An AMD chip that is not in the table, or a card from another vendor, is reported as `other`. When a laptop has more than one GPU, choose the adapter games actually use. A single-game install or FSR4 DLL change asks for it when no adapter is recorded, and a plan that runs records that choice, as [Configuration](configuration.md) explains.
+AMD chips are identified from the graphics core version the `amdgpu` driver exposes under `/sys/class/drm`; NVIDIA and Intel cards are identified by PCI vendor. An AMD chip that is not in the table, or a card from another vendor, is reported as `other`. When a laptop has more than one GPU, choose the adapter games actually use. A single-game install or FSR4 DLL change asks for it when no adapter is recorded, and a plan that runs records that choice, as [Configuration](configuration.md) explains. The TUI decides its FSR4 controls from that resolved physical vendor: an AMD built-in GPU does not expose them while the selected render GPU is NVIDIA or Intel.
 
 The terminal UI has no GPU override control. The profile can be forced only with the command-line `gpu --override` option, which changes the FSR4 profile only; `gpu --clear-override` returns to detection. It does not change the physical vendor used for input order, DLSSG eligibility, or spoof proposals, and it does not turn an NVIDIA card into an AMD card for policy. XeMFG Helper warns when an override disagrees with detection, because DLLs and settings meant for another GPU can crash games or show a black picture. [Advanced CLI guide](cli.md) covers both options.
 
@@ -89,7 +89,7 @@ The support column records XeMFG Helper's project classification, not a vendor c
 - **forced** means neither AMD nor OptiScaler enables FSR4 on that chip. On the RDNA 2 built-in profile, XeMFG Helper would set `Fsr4GpuSupport` itself, so treat it as an explicit experiment.
 - **none** means there is no FSR4 model to run. Navi 10 lacks the INT8 instructions FSR4 needs. RDNA 1 cards and RDNA 4 cards have no cyboman builds. RDNA 4 uses the FP8 model; the nightly's DLL and any applicable original or keep choice remain available.
 
-The `other` profile gets no official or cyboman FSR4 choices until an override is set. The FSR4 picker still offers the DLL bundled with the OptiScaler nightly. A non-AMD card without an override is also reported as not eligible for an official or cyboman DLL.
+The `other` profile gets no official or cyboman FSR4 choices until an override is set. The advanced CLI picker still offers the DLL bundled with the OptiScaler nightly. The TUI hides its FSR4 selection controls on a physical non-AMD card even with an override, and leaves the automatic default, fallback, or an explicit advanced CLI choice to decide. A non-AMD card without an override is also reported as not eligible for an official or cyboman DLL.
 
 ### Model fit, DLL availability, and runtime validation
 

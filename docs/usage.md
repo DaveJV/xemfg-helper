@@ -9,7 +9,7 @@ Started from a terminal, the AppImage opens XeMFG Helper's terminal interface. U
 | Tab | Controls | What it is for |
 | --- | --- | --- |
 | Library | Filter, **Custom Directories**, **Install selected**, **Select all Native FG**, **Dry run** | Find games, register folders, and preview or install |
-| Installed | **Repair**, **Diagnose**, **Status**, **FG input**, **FSR4 DLL**, **Uninstall** | Inspect and maintain one managed game |
+| Installed | **Repair**, **Diagnose**, **Status**, **FG input**, **FSR4 DLL** (AMD render GPU only), **Uninstall** | Inspect and maintain one managed game |
 | Updates | **Check again**, **Update all** | Compare components with upstream and update unpinned components |
 | Cleanup | **Doctor**, **Prune**, **GC** | Read health, clean the registry, and reclaim cache space |
 
@@ -37,7 +37,7 @@ Custom roots are stored with the machine settings. Managing them from a script i
 
 ### Preview and install one game
 
-Select one game and choose **Install selected**, or press `i`. In a single install, the helper offers an executable picker when discovery finds tied candidates. It then offers the frame-generation input when the evidence calls for a choice, followed by the FSR4 DLL picker when choices fit. For a fresh install with a taken proxy name, it asks for a free one when available. The input picker marks the current and recommended choices and labels a manual route with a short reason. The FSR4 picker marks the default and installed choices. Cancelling the input or FSR4 picker stops the install.
+Select one game and choose **Install selected**, or press `i`. In a single install, the helper offers an executable picker when discovery finds tied candidates. It then offers the frame-generation input when the evidence calls for a choice, followed by the FSR4 DLL picker when the resolved render GPU is AMD and choices fit. NVIDIA, Intel, unknown, stale, and unresolved selections skip that picker and use the automatic DLL default or fallback. For a fresh install with a taken proxy name, it asks for a free one when available. The input picker marks the current and recommended choices and labels a manual route with a short reason. The FSR4 picker marks the default and installed choices. Cancelling the input, GPU, or FSR4 picker stops the install.
 
 Missing components may download and verify while the plan is prepared. Review the plan. It lists files to add or replace, the proxy name, INI changes, launch-option changes, backups, and warnings such as a proxy already used by another mod or an unverified component mix. Choose **Install** to apply it or **Cancel** to stop.
 
@@ -55,7 +55,7 @@ You can also mark multiple games with `Space`, including **Upscaler only** games
 
 ## Installed: check and maintain
 
-The Installed tab lists registered installs with health, set, FSR4 DLL, proxy, and launcher. Highlight a game to see its health, issues, and fixes in the details pane. The buttons act on the highlighted game. If a Steam or Faugus entry is gone, the row can still appear in Installed, but its buttons require the launcher entry. For a moved game, see **Cleanup** > **Prune**.
+The Installed tab lists registered installs with health, set, FSR4 DLL, proxy, and launcher. Highlight a game to see its health, issues, and fixes in the details pane. The buttons act on the highlighted game. **FSR4 DLL** is hidden unless the selected render GPU is an AMD card with FSR4 DLL choices. If a Steam or Faugus entry is gone, the row can still appear in Installed, but its buttons require the launcher entry. For a moved game, see **Cleanup** > **Prune**.
 
 ### Check status and health
 
@@ -81,7 +81,9 @@ A switch is a static choice. Confirm the active input, XeFG output, generated fr
 
 ### Change the FSR4 DLL
 
-Choose **FSR4 DLL** on a managed game. The picker lists the choices that fit the current GPU, marks the default and installed choices, and shows each trade-off and warning. Review the plan and confirm. The swap does not reinstall the game.
+On an AMD render GPU, choose **FSR4 DLL** on a managed game. The picker lists the choices that fit the current GPU, marks the default and installed choices, and shows each trade-off and warning. Review the plan and confirm. The swap does not reinstall the game.
+
+The action is hidden when the selected render adapter is physically NVIDIA or Intel, is unresolved or stale, or has no compatible FSR4 choices. A GPU profile override does not expose it on a non-AMD card. The advanced CLI still accepts explicit FSR4 choices, including on those machines.
 
 FSR4 is the upscaling DLL, not XeMFG frame generation. An explicit choice that does not fit fails instead of falling back. A DLL recorded as `keep` is protected; the interface cannot replace it, and the advanced CLI is required for that. [Configuration](configuration.md) explains the choices and fallback, and the [advanced CLI guide](cli.md) has the read-only comparison listing.
 

@@ -225,19 +225,24 @@ async def test_tui_change_fg_input_uses_picker_and_confirmation(world, tmp_path,
 
 
 async def test_tui_single_install_offers_evidence_picker_for_dlssg(world, tmp_path, monkeypatch):
+    m, f = setup_sets(world)
     dlssg_game(world, tmp_path)
-    from xemfg.tui.app import PickScreen, XemfgApp
+    from xemfg.core.state import GameState
+    from xemfg.tui.app import PickScreen, PlanScreen, XemfgApp
 
-    app = XemfgApp(factory(world, FakeFetcher({})))
+    app = XemfgApp(factory(world, f))
     async with app.run_test(size=(160, 50)) as pilot:
         await settle(app, pilot)
         await pilot.click("#install-selected")
         pick = await wait_for_screen(app, pilot, PickScreen)
         assert pick.prompt.startswith("FG input for DLSSG Game")
-        assert any("DLSSG" in o and "recommended" in o for o in pick.options)
+        assert any(o.startswith("* DLSSG") for o in pick.options)  # still the evidence-backed default
         await pilot.press("enter")
-        pick = await wait_for_screen(app, pilot, PickScreen)
-        assert pick.prompt.startswith("FSR4 DLL for DLSSG Game")
-        await pilot.press("escape")  # cancel before the stub-less install builds anything
+        # the physical NVIDIA adapter has no FSR4 choices: the plan follows the FG choice directly
+        plan = await wait_for_screen(app, pilot, PlanScreen)
+        assert "DLSSG" in str(plan.text) and "nightly" in str(plan.text)
+        await pilot.click("#ok")
         await settle(app, pilot)
-    assert not (tmp_path / "DLSSG" / ".xemfg").exists()
+    state = GameState.load(tmp_path / "DLSSG")
+    assert state.options["fg_input"] == "DLSSG"
+    assert state.components["fsr4"]["kind"] == "nightly"

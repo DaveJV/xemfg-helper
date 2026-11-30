@@ -42,9 +42,10 @@ launcher settings an install would change.
 
 During setup, the helper checks download hashes and backs up files it
 replaces. Afterward, the **Installed** tab offers **Repair** to restore managed
-files and settings, plus **Diagnose**, **Status**, **FG input**, **FSR4 DLL**, and
-**Uninstall**. The **Updates** tab checks upstream and offers **Update all**
-for unpinned components.
+files and settings, plus **Diagnose**, **Status**, **FG input**, and
+**Uninstall**. An **FSR4 DLL** action appears only when the render GPU is an AMD
+card with FSR4 DLL choices. The **Updates** tab checks upstream and offers
+**Update all** for unpinned components.
 
 Rollback restores recorded component versions, and pinning keeps a component
 at its current version. Both are advanced command-line actions in the
@@ -92,9 +93,11 @@ requirements.
    as well if the game is listed there.
 2. Open XeMFG Helper, select a **Native FG** game in the Library, and choose
    **Install selected**. Follow the prompts, review the proposed changes, and
-   confirm. A single-game install can prompt for the frame-generation input
-   and FSR4 DLL. On a new install, it asks you to choose a free proxy name if
-   another mod holds the default and a free name is available.
+   confirm. A single-game install can prompt for the frame-generation input;
+   on an AMD render GPU with suitable DLLs it also prompts for the FSR4 DLL.
+   NVIDIA and Intel setups skip that picker. On a new install, it asks you to
+   choose a free proxy name if another mod holds the default and a free name is
+   available.
 3. Launch the game as usual. In the OptiScaler overlay, check the active input
    and XeFG output, then look for generated frames and check how the HUD behaves.
 
