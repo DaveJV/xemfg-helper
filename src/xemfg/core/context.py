@@ -5,6 +5,7 @@ or prompts directly.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
@@ -33,6 +34,10 @@ class UI(Protocol):
 
 
 class NoGame(LookupError):
+    pass
+
+
+class RootError(ValueError):
     pass
 
 
@@ -123,7 +128,10 @@ class Context:
 
     def library(self, refresh: bool = False, snapshot: bool = False) -> library_mod.Library:
         if self._library is None or refresh:
-            self._library = library_mod.discover_all(self.locations, self.config)
+            installed = None
+            if self.config.roots:
+                installed = {e.key: e.exe for e in self.registry.active() if e.key.startswith("root:")}
+            self._library = library_mod.discover_all(self.locations, self.config, installed_exes=installed)
             self._compat.clear()
             if snapshot:
                 library_mod.diff_snapshot(self._library, self.paths.library_snapshot)
@@ -174,10 +182,66 @@ class Context:
     def save_config(self) -> None:
         self.config.save(self.paths.config_file)
 
+    def add_root(self, directory: str | Path) -> bool:
+        root = self._root_path(directory)
+        if any(self._root_path(value) == root for value in self.config.roots):
+            return False
+        try:
+            with os.scandir(root):
+                pass
+        except OSError as e:
+            raise RootError(f"Cannot open directory {root}: {e.strerror}") from e
+        self._save_roots([*self.config.roots, root])
+        return True
+
+    def remove_root(self, directory: str | Path) -> bool:
+        root = self._root_path(directory)
+        remaining = [value for value in self.config.roots if value != str(directory) and self._root_path(value) != root]
+        if remaining == self.config.roots:
+            return False
+        self._save_roots(remaining)
+        return True
+
+    @staticmethod
+    def _root_path(directory: str | Path) -> str:
+        try:
+            return os.path.realpath(Path(directory).expanduser())
+        except (ValueError, OSError, RuntimeError) as e:
+            raise RootError(f"Invalid directory {directory}: {e}") from e
+
+    def _save_roots(self, roots: list[str]) -> None:
+        old = self.config.roots
+        self.config.roots = roots
+        try:
+            self.save_config()
+        except OSError as e:
+            self.config.roots = old
+            raise RootError(f"Cannot save custom directories: {e}") from e
+        self._library = None
+
     # ---------------------------------------------------------------- game resolution
+    def installed_game(self, key: str) -> Game | None:
+        game = self.library().by_key(key)
+        if game is None:
+            entry = self.registry.get(key)
+            if entry and entry.status == "installed":
+                game = game_from_path(Path(entry.exe))
+                if game is not None:
+                    game.key, game.title = entry.key, entry.title
+        return game
+
     def resolve(self, query: str | None, candidates: list[Game] | None = None, prompt: str = "Which game?") -> Game:
         """Fuzzy name / appid / key / path -> one Game. Opens a picker when ambiguous or no query."""
         games = candidates if candidates is not None else self.library().games
+        if query:
+            exact = next((g for g in games if g.key == query), None)
+            if exact is not None:
+                return self.ensure_exe(exact)
+            if query.startswith("root:"):
+                installed = self.installed_game(query) if candidates is None else None
+                if installed is not None:
+                    return self.ensure_exe(installed)
+                raise NoGame(f"no game matches '{query}'")
         if query and match.looks_like_path(query):
             g = game_from_path(Path(query))
             if g is None:

@@ -1,11 +1,12 @@
 """Merge all discovery sources and track which games are new since the last scan."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..fsutil import read_json, write_json
-from ..models import Game
+from ..models import Game, Source
 from . import faugus, roots, steam
 
 
@@ -26,14 +27,15 @@ class Library:
         return [g for g in self.games if g.key in self.new_keys]
 
 
-def _exe_identity(g: Game) -> str:
+def _identity(path: Path) -> Path:
     try:
-        return str((g.exe or g.install_dir).resolve())
-    except OSError:
-        return str(g.exe or g.install_dir)
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path.absolute()
 
 
-def discover_all(locations, config, walk_prefixes: bool = True) -> Library:
+def discover_all(locations, config, walk_prefixes: bool = True, *,
+                 installed_exes: Mapping[str, str] | None = None) -> Library:
     games: list[Game] = []
     errors: list[str] = []
     st = steam.find_steam(locations.steam_roots)
@@ -48,18 +50,34 @@ def discover_all(locations, config, walk_prefixes: bool = True) -> Library:
             games += faugus.discover(fa, config.exe_overrides, walk_prefixes)
         except Exception as e:
             errors.append(f"Faugus: {e}")
-    games += roots.discover(config.roots, config.exe_overrides)
-    # De-duplicate: prefix-walk and add-root finds yield to a launcher entry for the same exe.
-    # A Steam game and a Faugus entry for the same exe both stay (each has its own launch options).
-    launcher_exes = {_exe_identity(g) for g in games if g.source.value in ("steam", "faugus") and g.exe}
-    seen: set[str] = set()
+    games += roots.discover(config.roots, config.exe_overrides, installed_exes=installed_exes, errors=errors)
+    # Keep both launchers' entries for a shared game. Custom paths yield to launcher
+    # and prefix entries, including when the launcher points to a different binary in the install.
+    seen: set[Path] = set()
+    custom_keys: set[str] = set()
+    covered_dirs: set[Path] = set()
+    covered_exes: set[Path] = set()
     out = []
     for g in games:
-        ident = _exe_identity(g)
-        if g.source.value not in ("steam", "faugus"):
-            if ident in launcher_exes or ident in seen:
+        identity = _identity(g.exe or g.install_dir)
+        directory = _identity(g.install_dir)
+        exes = {_identity(path) for path in ([g.exe] if g.exe else g.exe_candidates)}
+        inferred = set().union(*(roots.install_ancestors(exe) for exe in exes))
+        if g.source == Source.FAUGUS_PREFIX and identity in seen:
+            continue
+        if g.source == Source.ROOT:
+            registered = installed_exes is not None and g.key in installed_exes
+            if g.key in custom_keys or exes & covered_exes:
                 continue
-            seen.add(ident)
+            # Distinct registered binaries can share an installation directory.
+            if not registered and (directory in covered_dirs or inferred & covered_dirs):
+                continue
+            custom_keys.add(g.key)
+        seen.add(identity)
+        covered_dirs.add(directory)
+        covered_exes.update(exes)
+        if g.source != Source.ROOT:
+            covered_dirs.update(inferred)
         out.append(g)
     out.sort(key=lambda g: g.title.lower())
     return Library(out, steam=st, faugus=fa, errors=errors)

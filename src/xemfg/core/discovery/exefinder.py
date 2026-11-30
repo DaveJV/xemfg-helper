@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import re
+import stat
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,43 +55,57 @@ def is_non_game_exe(name: str) -> bool:
     return bool(NON_GAME_EXE.search(stem))
 
 
+def is_shipping_exe(folder: Path, name: str) -> bool:
+    return (name.lower().endswith("-shipping.exe") and folder.name.lower() == "win64"
+            and folder.parent.name.lower() == "binaries")
+
+
 def find_exe(root: Path) -> ExeResult:
     if not root.is_dir():
         return ExeResult(None, f"folder missing: {root}")
-    shipping: list[Path] = []
-    unity: list[Path] = []
+    return rank_exes(root, _walk(root))
+
+
+def rank_exes(root: Path, folders: Iterable[tuple[Path, list[str]]]) -> ExeResult:
+    """Rank candidates from an install's executable search."""
+    shipping: list[tuple[int, Path]] = []
+    unity: list[tuple[int, Path]] = []
     exes: list[tuple[int, Path]] = []
-    for d, files in _walk(root):
+    for d, files in folders:
         lower = {f.lower(): f for f in files}
-        in_win64 = d.name.lower() == "win64" and d.parent.name.lower() == "binaries"
         for low, f in lower.items():
             if not low.endswith(".exe"):
                 continue
+            is_shipping = is_shipping_exe(d, low)
+            if not is_shipping and is_non_game_exe(f):
+                continue
             p = d / f
-            if in_win64 and low.endswith("-shipping.exe"):
-                # Engine/Binaries/Win64 holds tools, not the game
-                if "engine" not in [x.lower() for x in p.relative_to(root).parts[:-3]]:
-                    shipping.append(p)
-                continue
-            if is_non_game_exe(f):
-                continue
             try:
-                exes.append((p.stat().st_size, p))
+                info = p.stat()
             except OSError:
                 continue
-        if "unityplayer.dll" in lower:
-            unity += [d / f for low, f in lower.items() if low.endswith(".exe") and not is_non_game_exe(f)]
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            candidate = (info.st_size, p)
+            if is_shipping:
+                # Engine/Binaries/Win64 holds tools, not the game
+                if "engine" not in [x.lower() for x in p.relative_to(root).parts[:-3]]:
+                    shipping.append(candidate)
+                continue
+            exes.append(candidate)
+            if "unityplayer.dll" in lower:
+                unity.append(candidate)
 
     if shipping:
         if len(shipping) == 1:
-            return ExeResult(shipping[0], "Unreal *-Shipping.exe")
-        shipping.sort(key=lambda p: -p.stat().st_size)
-        return ExeResult(None, "several Unreal *-Shipping.exe", shipping)
+            return ExeResult(shipping[0][1], "Unreal *-Shipping.exe")
+        shipping.sort(key=lambda t: -t[0])
+        return ExeResult(None, "several Unreal *-Shipping.exe", [p for _, p in shipping])
     if unity:
         if len(unity) == 1:
-            return ExeResult(unity[0], "Unity (UnityPlayer.dll)")
-        unity.sort(key=lambda p: -p.stat().st_size)
-        return ExeResult(None, "several Unity exes", unity)
+            return ExeResult(unity[0][1], "Unity (UnityPlayer.dll)")
+        unity.sort(key=lambda t: -t[0])
+        return ExeResult(None, "several Unity exes", [p for _, p in unity])
     if not exes:
         return ExeResult(None, "no game .exe found")
     exes.sort(key=lambda t: -t[0])

@@ -1,9 +1,10 @@
+from xemfg.core.config import Config
 from xemfg.core.context import Context
 from xemfg.core.plan import Plan, TextChange
 from xemfg.core.state import GameState
-from xemfg.tui.app import PickScreen, PlanScreen, XemfgApp
+from xemfg.tui.app import CustomDirectoriesScreen, PickScreen, PlanScreen, XemfgApp
 
-from fakes import TIER_FILES
+from fakes import TIER_FILES, make_pe
 from fakeset import default_sysfs, setup_sets
 
 
@@ -78,6 +79,46 @@ async def test_tui_library_and_batch_install(world, tmp_path):
         await pilot.click("#ok")
         await settle(app, pilot)
         assert GameState.load(tmp_path / "A") is None
+
+
+async def test_tui_manages_custom_directories_and_rescans(world, tmp_path):
+    _, fetcher = setup_sets(world)
+    first = tmp_path / "Custom [One]"
+    second = tmp_path / "Custom Two"
+    world._files(first / "Collection/First Game", {"bin/x64/FirstGame.exe": make_pe()})
+    world._files(second / "Second Game", {"SecondGame.exe": make_pe()})
+    app = XemfgApp(factory(world, fetcher))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(app, pilot)
+        await pilot.click("#custom-directories")
+        screen = await wait_for_screen(app, pilot, CustomDirectoriesScreen)
+        roots = screen.query_one("#custom-roots")
+        entry = screen.query_one("#custom-root-path")
+        assert roots.row_count == 0
+        assert screen.query_one("#remove-custom-root").disabled
+        entry.value = str(tmp_path / "Missing")
+        await pilot.press("enter")
+        assert "Cannot open directory" in str(screen.query_one("#custom-root-message").render())
+
+        entry.value = str(first)
+        await pilot.press("enter")
+        await settle(app, pilot)
+        assert roots.row_count == 1 and roots.get_row_at(0)[0].plain == str(first)
+        assert {row.game.title for row in app.rows.values()} == {"First Game"}
+
+        entry.value = str(second)
+        await pilot.click("#add-custom-root")
+        await settle(app, pilot)
+        assert {row.game.title for row in app.rows.values()} == {"First Game", "Second Game"}
+        assert Config.load(world.paths.config_file).roots == [str(first), str(second)]
+
+        roots.move_cursor(row=0)
+        await pilot.click("#remove-custom-root")
+        await settle(app, pilot)
+        assert {row.game.title for row in app.rows.values()} == {"Second Game"}
+        assert Config.load(world.paths.config_file).roots == [str(second)]
+        await pilot.press("escape")
+        assert not isinstance(app.screen, CustomDirectoriesScreen)
 
 
 async def test_fsr4_picker_fits_short_list(world):

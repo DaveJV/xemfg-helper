@@ -12,8 +12,8 @@ from rich.padding import Padding
 from rich.table import Table
 from rich.text import Text
 
-from .core.context import Context, NoGame
-from .core.models import Game, Tier
+from .core.context import Context, NoGame, RootError
+from .core.models import Game, Source, Tier
 from .core.ops.common import OpError
 
 app = typer.Typer(add_completion=False, no_args_is_help=False, rich_markup_mode=None,
@@ -76,7 +76,7 @@ def ctx_for(yes: bool = False) -> Context:
 
 
 def fail(msg: str, code: int = 1):
-    err.print(f"[red]error:[/] {msg}", markup=True)
+    err.print(Text.assemble(("error: ", "red"), msg))
     raise typer.Exit(code)
 
 
@@ -87,7 +87,7 @@ def guarded(fn):
     def wrapper(*a, **kw):
         try:
             return fn(*a, **kw)
-        except (OpError, NoGame) as e:
+        except (OpError, NoGame, RootError) as e:
             fail(str(e))
         except Exception as e:  # show a clean message for expected runtime errors
             from .core.cache import ExtractError, HashMismatch
@@ -103,18 +103,7 @@ def guarded(fn):
 
 
 def installed_games(ctx: Context) -> list[Game]:
-    lib = ctx.library()
-    out = []
-    for e in ctx.registry.active():
-        g = lib.by_key(e.key)
-        if g is None:
-            from .core.discovery.roots import game_from_path
-            g = game_from_path(Path(e.exe))
-            if g is not None:
-                g.key, g.title = e.key, e.title
-        if g is not None:
-            out.append(g)
-    return out
+    return [game for entry in ctx.registry.active() if (game := ctx.installed_game(entry.key)) is not None]
 
 
 def pick_installed(ctx: Context, query: Optional[str]) -> Game:
@@ -158,7 +147,7 @@ def scan(new: bool = typer.Option(False, "--new", help="only games added since t
     if new and not games:
         con.print("no new games since the last scan")
     for e in lib.errors:
-        err.print(f"[yellow]{e}[/]")
+        err.print(e, style="yellow", markup=False)
     if lib.removed:
         con.print(f"gone since the last scan: {', '.join(x['title'] for x in lib.removed)}")
 
@@ -846,15 +835,41 @@ def fsr4_store():
 @config_app.command("add-root")
 @guarded
 def config_add_root(directory: Path):
-    """Add a folder with games outside Steam and Faugus."""
+    """Add a game or library folder and rescan."""
     ctx = ctx_for()
-    d = directory.expanduser().resolve()
-    if not d.is_dir():
-        fail(f"{d} is not a folder")
-    if str(d) not in ctx.config.roots:
-        ctx.config.roots.append(str(d))
-        ctx.save_config()
-    con.print(f"roots: {', '.join(ctx.config.roots)}")
+    if ctx.add_root(directory):
+        _rescan_roots(ctx)
+    else:
+        con.print("Directory already registered.")
+    con.print(f"roots: {', '.join(ctx.config.roots)}", markup=False)
+
+
+@config_app.command("list-roots")
+def config_list_roots():
+    """List registered custom directories."""
+    roots = ctx_for().config.roots
+    for root in roots:
+        con.print(root, markup=False)
+    if not roots:
+        con.print("No custom directories registered.")
+
+
+@config_app.command("remove-root")
+@guarded
+def config_remove_root(directory: Path):
+    """Remove a custom directory from discovery and rescan."""
+    ctx = ctx_for()
+    if not ctx.remove_root(directory):
+        fail(f"Directory is not registered: {directory}")
+    _rescan_roots(ctx)
+
+
+def _rescan_roots(ctx: Context) -> None:
+    lib = ctx.library(refresh=True)
+    count = sum(g.source == Source.ROOT for g in lib.games)
+    con.print(f"Library rescanned. {count} game(s) from custom directories.")
+    for error in lib.errors:
+        err.print(error, style="yellow", markup=False)
 
 
 @config_app.command("show")

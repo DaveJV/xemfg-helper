@@ -3,9 +3,11 @@ import json
 from typer.testing import CliRunner
 
 from xemfg import cli
+from xemfg.core.config import Config
 from xemfg.core.context import Context
+from xemfg.core.state import GameState
 
-from fakes import ASI_LOADER_DLL, TIER_FILES
+from fakes import ASI_LOADER_DLL, TIER_FILES, make_pe
 from fakeset import default_sysfs, setup_sets
 
 runner = CliRunner()
@@ -48,3 +50,46 @@ def test_cli_flow(world, tmp_path, monkeypatch):
     assert (tmp_path / "FF/dxgi.dll").exists()  # not confirmed (no tty) -> nothing removed
     r = runner.invoke(cli.app, ["uninstall", "ff16", "--yes"])
     assert r.exit_code == 0 and not (tmp_path / "FF/dxgi.dll").exists()
+
+
+def test_cli_custom_directories_rescan_and_preserve_installs(world, tmp_path, monkeypatch):
+    _, fetcher = setup_sets(world)
+    patch(monkeypatch, world, fetcher)
+    root = tmp_path / "Extra [Drive]"
+    game = root / "Library/Standalone"
+    exe = game / "bin/x64/Standalone.exe"
+    world._files(exe.parent, {exe.name: make_pe(), **TIER_FILES["native"]})
+    other = tmp_path / "Another Library"
+    other.mkdir()
+    alias = tmp_path / "Alias"
+    alias.symlink_to(root, target_is_directory=True)
+
+    def config(command, *args):
+        return runner.invoke(cli.app, ["config", command, *map(str, args)])
+
+    assert "No custom directories" in config("list-roots").output
+    result = config("add-root", tmp_path / "Unavailable")
+    assert result.exit_code == 1 and "Cannot open directory" in result.output
+    result = config("add-root", root)
+    assert result.exit_code == 0 and "1 game(s) from custom directories." in result.output
+    assert "already registered" in config("add-root", alias).output
+    assert config("add-root", other).exit_code == 0
+    assert config("list-roots").output.splitlines() == [str(root), str(other)]
+    assert Config.load(world.paths.config_file).roots == [str(root), str(other)]
+    key = f"root:{game}"
+    result = runner.invoke(cli.app, ["install", key, "--yes"])
+    assert result.exit_code == 0, result.output
+    assert GameState.load(exe.parent).game_key == key
+    registry = world.paths.registry_file.read_bytes()
+
+    result = config("remove-root", alias)
+    assert result.exit_code == 0 and "0 game(s) from custom directories." in result.output
+    assert config("list-roots").output.splitlines() == [str(other)]
+    assert "Standalone" not in runner.invoke(cli.app, ["scan"]).output
+    assert world.paths.registry_file.read_bytes() == registry
+    assert (exe.parent / "dxgi.dll").is_file()
+    result = runner.invoke(cli.app, ["status", key])
+    assert result.exit_code == 0 and "match the recorded hashes" in result.output
+    other.rmdir()
+    assert config("remove-root", other).exit_code == 0
+    assert Config.load(world.paths.config_file).roots == []

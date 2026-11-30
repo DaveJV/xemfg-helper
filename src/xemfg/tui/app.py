@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass
 
 from rich.text import Text
+from rich.markup import escape
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -14,8 +15,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, ProgressBar, RichLog, Static,
                              TabbedContent, TabPane)
+from textual.worker import get_current_worker
 
-from ..core.context import Context
+from ..core.context import Context, RootError
 from ..core.models import Game, Tier
 from ..core.ops import apply
 from ..core.ops.common import OpError
@@ -143,6 +145,75 @@ class PickScreen(ModalScreen[int | None]):
         self.dismiss(None)
 
 
+class CustomDirectoriesScreen(ModalScreen[None]):
+    BINDINGS = [Binding("escape", "close", "Close")]
+
+    def __init__(self, ctx: Context):
+        super().__init__()
+        self.ctx = ctx
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label("Custom Directories", id="dialog-title")
+            yield DataTable(id="custom-roots", cursor_type="row", show_header=False)
+            with Horizontal(classes="bar"):
+                yield Input(placeholder="Directory path", id="custom-root-path")
+                yield Button("Add", variant="primary", id="add-custom-root")
+            yield Static("", id="custom-root-message", markup=False)
+            with Horizontal(id="dialog-buttons"):
+                yield Button("Remove selected", id="remove-custom-root")
+                yield Button("Close", id="close-custom-roots")
+
+    def on_mount(self) -> None:
+        self.query_one(DataTable).add_column("Directory")
+        self.refresh_roots()
+        self.query_one(Input).focus()
+
+    def refresh_roots(self) -> None:
+        table = self.query_one(DataTable)
+        table.clear()
+        for root in self.ctx.config.roots:
+            table.add_row(Text(root))
+        self.query_one("#remove-custom-root", Button).disabled = table.row_count == 0
+
+    @on(Input.Submitted, "#custom-root-path")
+    @on(Button.Pressed, "#add-custom-root")
+    def add_root(self) -> None:
+        entry = self.query_one(Input)
+        message = self.query_one("#custom-root-message", Static)
+        if not entry.value.strip():
+            message.update("Enter a directory path.")
+            return
+        try:
+            changed = self.ctx.add_root(entry.value)
+        except RootError as e:
+            message.update(str(e))
+            return
+        if changed:
+            entry.clear()
+            self.refresh_roots()
+            self.app.load_library()
+        message.update("Directory added." if changed else "Directory already registered.")
+
+    @on(Button.Pressed, "#remove-custom-root")
+    def remove_root(self) -> None:
+        row = self.query_one(DataTable).cursor_row
+        message = self.query_one("#custom-root-message", Static)
+        try:
+            changed = self.ctx.remove_root(self.ctx.config.roots[row])
+        except RootError as e:
+            message.update(str(e))
+            return
+        if changed:
+            self.refresh_roots()
+            self.app.load_library()
+            message.update("Directory removed from discovery.")
+
+    @on(Button.Pressed, "#close-custom-roots")
+    def action_close(self) -> None:
+        self.dismiss()
+
+
 @dataclass
 class Row:
     game: Game
@@ -194,7 +265,9 @@ class XemfgApp(App):
     #dialog.fsr4-picker { height: auto; max-height: 100%; padding: 0 1; }
     .fsr4-picker #dialog-title { dock: top; }
     .fsr4-picker #dialog-buttons { dock: bottom; }
-    PlanScreen, PickScreen { align: center middle; }
+    PlanScreen, PickScreen, CustomDirectoriesScreen { align: center middle; }
+    #custom-roots { height: 1fr; border: round $panel; }
+    #custom-root-message { height: auto; max-height: 2; }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit"),
@@ -207,6 +280,7 @@ class XemfgApp(App):
     def __init__(self, ctx_factory=None):
         super().__init__()
         self._ctx_factory = ctx_factory
+        self._scan_lock = threading.Lock()
         self.ctx: Context | None = None
         self.rows: dict[str, Row] = {}
         self.selected: set[str] = set()
@@ -243,6 +317,8 @@ class XemfgApp(App):
             with TabPane("Library", id="library"):
                 with Horizontal(classes="bar"):
                     yield Input(placeholder="filter (name, tier, source)", id="filter", compact=True)
+                    yield Button("Custom Directories", id="custom-directories", compact=True)
+                with Horizontal(classes="bar"):
                     yield Button("Install selected", id="install-selected", variant="primary", compact=True)
                     yield Button("Select all Native FG", id="select-native", compact=True)
                     yield Button("Dry run", id="dry-selected", compact=True)
@@ -315,25 +391,33 @@ class XemfgApp(App):
     def load_library(self) -> None:
         from ..core.ops.health import list_health
 
-        ctx = self.ctx
-        lib = ctx.library(refresh=True, snapshot=True)
-        rows = {}
-        for g in lib.games:
-            r = ctx.compat(g)
-            e = ctx.registry.get(g.key)
-            status = f"xemfg {e.set}" if e and e.status == "installed" else (
-                "OptiScaler (not xemfg)" if r.optiscaler_proxy else "")
-            rows[g.key] = Row(g, r.tier, status)
-        health = {h.key: h for h in list_health(ctx)}
-        self.call_from_thread(self._show_library, rows, lib.new_keys, health, lib.errors)
+        worker = get_current_worker()
+        with self._scan_lock:
+            if worker.is_cancelled:
+                return
+            ctx = self.ctx
+            lib = ctx.library(refresh=True, snapshot=True)
+            rows = {}
+            for g in lib.games:
+                if worker.is_cancelled:
+                    return
+                r = ctx.compat(g)
+                e = ctx.registry.get(g.key)
+                status = f"xemfg {e.set}" if e and e.status == "installed" else (
+                    "OptiScaler (not xemfg)" if r.optiscaler_proxy else "")
+                rows[g.key] = Row(g, r.tier, status)
+            health = {h.key: h for h in list_health(ctx)}
+            if not worker.is_cancelled:
+                self.call_from_thread(self._show_library, rows, lib.new_keys, health, lib.errors)
 
     def _show_library(self, rows, new_keys, health, errors) -> None:
         self.rows, self.health, self.new_keys = rows, health, new_keys
+        self.selected.intersection_update(rows)
         self.refresh_library_table()
         self.refresh_installed_table()
         self.update_banner()
         for e in errors:
-            self.post_log(f"[$warning]{e}[/]")
+            self.post_log(f"[$warning]{escape(e)}[/]")
 
     def _row_rank(self, row: Row) -> tuple:
         installed = row.status.startswith(("xemfg", "OptiScaler", "installed"))
@@ -525,6 +609,10 @@ class XemfgApp(App):
     def action_rescan(self) -> None:
         self.load_library()
 
+    @on(Button.Pressed, "#custom-directories")
+    def manage_custom_directories(self) -> None:
+        self.push_screen(CustomDirectoriesScreen(self.ctx))
+
     # ---------------------------------------------------------------- installed
     def refresh_installed_table(self) -> None:
         t = self.query_one("#installed-table", DataTable)
@@ -625,7 +713,7 @@ class XemfgApp(App):
         box.remove_class("hidden")
         box.scroll_home(animate=False)
 
-    @on(DataTable.RowHighlighted)
+    @on(DataTable.RowHighlighted, ".panel")
     def on_row_highlighted(self) -> None:
         self.show_notes()
 
@@ -639,7 +727,7 @@ class XemfgApp(App):
             self.post_log("nothing installed")
             return None
         key = t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value
-        g = self.ctx.library().by_key(key)
+        g = self.ctx.installed_game(key) if key.startswith("root:") else self.ctx.library().by_key(key)
         if g is None:
             self.post_log("[$error]that game is no longer listed by its launcher; see Cleanup > Prune[/]")
         return g

@@ -12,7 +12,7 @@ Launcher games itself, sets everything up in one step and keeps it up to date.
 
 ## What it does
 
-- Finds your Steam and Faugus Launcher games and tells you which ones can use XeMFG.
+- Finds games in Steam, Faugus Launcher, and your custom directories, and tells you which ones can use XeMFG.
 - Installs into one game, or every game with built-in FSR frame generation at once.
 - Uses the newest official FSR4 DLL for your GPU, and lets you switch at any time.
 - Updates each part on its own, with pinning, rollback and full removal.
@@ -76,6 +76,29 @@ xemfg
 ```
 
 Opens the terminal UI, the easiest way to set up and manage your games.
+
+### Custom directories
+
+Open **Library → Custom Directories** to add a game folder or a library containing several games.
+To remove a directory, highlight it in the list and choose **Remove selected**. Changes are saved
+and the Library rescans automatically. Removing a directory stops scanning it and keeps the game's files
+and XeMFG installation record. Games still covered by another directory or a launcher remain in the Library.
+
+The scan checks the registered folder itself and up to five levels below it for installs. Each install
+has a separate executable search of up to six levels. XeMFG recognizes layouts such as `bin/x64`,
+Unreal's `Binaries/Win64`, and Unity's `UnityPlayer.dll`. For an unusual layout, you can
+pass the full executable path to `xemfg install`. Missing and inaccessible directories are skipped
+and remain registered until you remove them. Steam and Faugus entries take precedence over custom results
+for the same game.
+
+```bash
+xemfg config add-root ~/Games
+xemfg config list-roots
+xemfg config remove-root ~/Games
+```
+
+For a custom game without a Steam or Faugus entry, use `xemfg launch-opts <game>` to see the launch option
+to apply in your launcher or launch script.
 
 ### Command line
 
