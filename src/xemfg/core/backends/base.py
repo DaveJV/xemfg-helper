@@ -26,6 +26,7 @@ class Options:
     dmfg_target: int
     allow_anticheat: bool = False
     gpu_profile: str = ""  # gpu.PROFILES key the FSR4 choice was made for ("" = unknown, xemfg 0.1)
+    fsr4_fallback: str = ""  # why an implicit default fell back to nightly/keep; shown, not persisted
 
     def to_dict(self) -> dict:
         return {"proxy": self.proxy, "fg_input": self.fg_input, "fsr4": self.fsr4,

@@ -24,6 +24,8 @@ app.add_typer(manifest_app, name="manifest")
 app.add_typer(config_app, name="config")
 fsr4_app = typer.Typer(help="The FSR4 DLL in OptiScaler's folder: list the choices, swap, see the kept copies.")
 app.add_typer(fsr4_app, name="fsr4")
+fg_input_app = typer.Typer(help="Inspect and change OptiScaler's frame-generation input (read-only unless set).")
+app.add_typer(fg_input_app, name="fg-input")
 con = Console(highlight=False)
 err = Console(stderr=True, highlight=False)
 
@@ -192,6 +194,7 @@ def _print_fsr4(ctx: Context, g: Game) -> None:
 # ---------------------------------------------------------------------------------------- install
 FSR4_HELP = ("official (newest for your GPU, the default) | official:<version> | cyboman:<variant> "
              "(exact, lossy, 4.1.2l-exact, 4.1.2l-lossy) | original | keep | nightly. `xemfg fsr4 list` shows them")
+FG_INPUT_HELP = "FSRFG | FSRFG30 | DLSSG | Upscaler"
 
 
 def _check_fsr4(value):
@@ -213,12 +216,16 @@ def _check_proxy(name):
 
 
 def _request(input_, proxy, fsr4, dmfg_target, allow_anticheat, mode="install", replace_kept=False):
+    from .core.fginput import FG_INPUTS, normalize_input
     from .core.ops.apply import Request
 
     proxy = _check_proxy(proxy)
 
-    if input_ and input_ not in ("FSRFG", "FSRFG30", "Upscaler"):
-        fail("--input must be FSRFG, FSRFG30 or Upscaler")
+    if input_:
+        canonical = normalize_input(input_)
+        if canonical is None:
+            fail(f"--input must be one of {', '.join(FG_INPUTS)}")
+        input_ = canonical
     _check_fsr4(fsr4)
     return Request(fg_input=input_, proxy=proxy, fsr4=fsr4, dmfg_target=dmfg_target,
                    allow_anticheat=allow_anticheat, force_tier=bool(input_), mode=mode,
@@ -229,7 +236,7 @@ def _request(input_, proxy, fsr4, dmfg_target, allow_anticheat, mode="install", 
 @guarded
 def install(game: Optional[str] = typer.Argument(None, help="fuzzy name, Steam appid or path"),
             all_compatible: bool = typer.Option(False, "--all-compatible", help="every Native FG game not installed yet"),
-            input_: Optional[str] = typer.Option(None, "--input", help="FSRFG | FSRFG30 | Upscaler (default: from the tier)"),
+            input_: Optional[str] = typer.Option(None, "--input", help=f"{FG_INPUT_HELP} (default: from the tier)"),
             proxy: Optional[str] = typer.Option(None, "--proxy", help="name OptiScaler is loaded under: dxgi.dll "
                                                 "(default), winmm.dll, version.dll, dbghelp.dll, d3d12.dll, "
                                                 "wininet.dll or winhttp.dll; asks when another mod has it"),
@@ -260,10 +267,12 @@ def install(game: Optional[str] = typer.Argument(None, help="fuzzy name, Steam a
         return
     g = ctx.resolve(game)
     if not fsr4 and not yes and sys.stdin.isatty():
+        from .core.gpu import GpuChoice
         from .core.ops.fsr4swap import pick
 
+        picked = GpuChoice()
         try:
-            chosen = pick(ctx, g, for_install=True)
+            chosen = pick(ctx, g, for_install=True, gpu_choice=picked)
         except OpError as e:
             err.print(f"[yellow]{e}[/]")
             chosen = None
@@ -272,6 +281,7 @@ def install(game: Optional[str] = typer.Argument(None, help="fuzzy name, Steam a
                 fail("no FSR4 DLL chosen")
         if chosen:
             req.fsr4, req.fsr4_explicit = chosen, chosen != "keep"
+            req.gpu_choice = picked
     ops.install(ctx, g, req, dry_run=dry_run, yes=yes)
 
 
@@ -493,6 +503,7 @@ def update(games: Optional[list[str]] = typer.Argument(None, help="one or more g
            no_refresh: bool = typer.Option(False, "--no-refresh", help="do not refresh the manifest first"),
            dry_run: bool = typer.Option(False, "--dry-run"), yes: bool = typer.Option(False, "--yes", "-y")):
     """Move components to the newest versions. Pinned components stay; --only picks components."""
+    from .core.gpu import GpuChoice
     from .core.ops import install as ops
     from .core.ops.check import refresh
     from .core.ops.components import parse_components
@@ -501,6 +512,7 @@ def update(games: Optional[list[str]] = typer.Argument(None, help="one or more g
     if to and len(comps) != 1:
         fail("--to needs exactly one component in --only")
     ctx = ctx_for(yes)
+    picked = GpuChoice()  # one command is one logical operation
     if not no_refresh and not dry_run and not to:
         try:
             sid, changed = refresh(ctx, log=lambda s: con.print(f"  {s}", style="dim"))
@@ -511,7 +523,8 @@ def update(games: Optional[list[str]] = typer.Argument(None, help="one or more g
     for g in _games(ctx, games, all_):
         try:
             r = ops.update(ctx, g, dry_run=dry_run, yes=yes, only=comps or None,
-                           to={comps[0]: to} if to else None, allow_unverified=allow_unverified)
+                           to={comps[0]: to} if to else None, allow_unverified=allow_unverified,
+                           gpu_choice=picked)
             con.print(f"{g.title}: {r.message or 'not updated'}")
         except OpError as e:
             err.print(f"[red]{g.title}:[/] {e}")
@@ -618,13 +631,16 @@ def repair(game: Optional[str] = typer.Argument(None), all_: bool = typer.Option
                                                help="move OptiScaler to this name (when another mod took the old one)"),
            dry_run: bool = typer.Option(False, "--dry-run"), yes: bool = typer.Option(False, "--yes", "-y")):
     """Restore managed files, xemfg's ini keys and launch options to the recorded set."""
+    from .core.gpu import GpuChoice
     from .core.ops import install as ops
 
     ctx = ctx_for(yes)
     games = installed_games(ctx) if all_ else [pick_installed(ctx, game)]
+    picked = GpuChoice()  # one command is one logical operation
     for g in games:
         try:
-            r = ops.repair(ctx, g, reset_ini=reset_ini, clean=clean, dry_run=dry_run, yes=yes, proxy=_check_proxy(proxy))
+            r = ops.repair(ctx, g, reset_ini=reset_ini, clean=clean, dry_run=dry_run, yes=yes,
+                           proxy=_check_proxy(proxy), gpu_choice=picked)
             con.print(f"{g.title}: {r.message or 'not changed'}")
         except OpError as e:
             err.print(f"[red]{g.title}:[/] {e}")
@@ -766,13 +782,16 @@ def gpu(pick: bool = typer.Option(False, "--pick", help="choose the GPU games ru
 @guarded
 def fsr4_list(game: Optional[str] = typer.Argument(None, help="an installed game (default: pick one)")):
     """The FSR4 DLLs this game can have on this GPU, with what each trades off (* = default)."""
+    from .core.gpu import GpuChoice
     from .core.ops.fsr4swap import options_for
 
     ctx = ctx_for()
     g = pick_installed(ctx, game)
-    opts = options_for(ctx, g)
+    picked = GpuChoice()  # this listing is one operation; the pick is not persisted
+    opts = options_for(ctx, g, gpu_choice=picked)
+    sel = ctx.gpu_selection(picked.slot)
     con.print(Text(g.title, style="bold"))
-    con.print(Text(ctx.gpu_selection().gpu.describe(), style="dim"))
+    con.print(Text(sel.gpu.describe() if sel.gpu else sel.reason, style="dim"))
     table = Table(box=box.SIMPLE, show_edge=False, show_lines=True, padding=(0, 1))
     table.add_column("Choice", style="bold cyan")
     table.add_column("DLL details", ratio=1)
@@ -830,6 +849,57 @@ def fsr4_store():
         what = " ".join(str(x) for x in (m.get("kind"), m.get("variant"), m.get("version"), m.get("family")) if x)
         con.print(f"  {e.sha256[:12]}  {what}  ({m.get('api', 'dx12')}; used by {', '.join(m.get('games', []))})")
     con.print(f"in {ctx.store.root}")
+
+
+@fg_input_app.command("list")
+@guarded
+def fg_input_list(game: Optional[str] = typer.Argument(None, help="a game (default: every installed game)")):
+    """Show the live FGInput, evidence and recommendation. Read-only: nothing is written."""
+    from .core.ops.fgstatus import build_status
+
+    ctx = ctx_for()
+    games = [ctx.resolve(game)] if game else installed_games(ctx)
+    if not games:
+        fail("nothing is installed yet")
+    for i, g in enumerate(games):
+        try:
+            status = build_status(ctx, g)
+        except OpError as e:
+            con.print(f"{g.title}: [red]{e}[/]")
+            continue
+        if i:
+            con.print("")
+        con.print(Text(g.title, style="bold"))
+        for line in status.lines():
+            con.print(line, markup=False)
+
+
+@fg_input_app.command("set")
+@guarded
+def fg_input_set(game: str = typer.Argument(..., help="fuzzy name, Steam appid or path"),
+                 choice: str = typer.Argument(..., help=FG_INPUT_HELP),
+                 dry_run: bool = typer.Option(False, "--dry-run", help="show the plan, write nothing"),
+                 yes: bool = typer.Option(False, "--yes", "-y", help="do not ask for confirmation")):
+    """Switch OptiScaler's [FrameGen] FGInput for one game."""
+    from .core.fginput import FG_INPUTS, normalize_input
+
+    canonical = normalize_input(choice)
+    if canonical is None:
+        fail(f"FG input must be one of {', '.join(FG_INPUTS)}")
+    ctx = ctx_for(yes)
+    g = ctx.resolve(game)
+    try:
+        from .core.ops.fginput import switch
+    except ImportError:
+        fail("FG input switching is not available in this build: core.ops.fginput is missing")
+    try:
+        ok = switch(ctx, g, canonical, dry_run=dry_run, yes=yes)
+    except NotImplementedError as e:
+        fail(str(e) or "FG input switching is not implemented yet")
+    if ok:
+        con.print(f"{g.title}: {'would switch' if dry_run else 'switched'} to {canonical}")
+    else:
+        con.print(f"{g.title}: not changed")
 
 
 @config_app.command("add-root")

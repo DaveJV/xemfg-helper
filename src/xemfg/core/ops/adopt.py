@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import ini as ini_mod
+from .. import fginput, fgpreference, ini as ini_mod
 from .. import launchopts as lo
 from ..backends import get_backend
 from ..backends.base import Options
@@ -46,7 +46,14 @@ def build_adopt(ctx: Context, game: Game) -> Plan:
     if not ip.is_file():
         raise OpError(f"{game.title}: OptiScaler.ini is missing")
     i = ini_mod.Ini(ini_mod.read_text(ip))
-    fg_input = i.get("FrameGen", "FGInput") or "FSRFG"
+    live_fg = i.get("FrameGen", "FGInput")
+    report = ctx.compat(game)
+    recommendation = fginput.Decision(report.fg_input, True) if report.fg_input else None
+    pref = fgpreference.resolve_fg_preference(
+        live=live_fg if fginput.normalize_input(live_fg) else None, recommendation=recommendation)
+    fg_input = pref.fg_input or "FSRFG"
+    fg_unmanaged = live_fg is not None and fginput.normalize_input(live_fg) is None
+    pairing = fginput.pairing_evidence(ctx.manifest, ctx.manifest.versions_of(sid))
     try:
         dmfg = int(float(i.get("XeFG", "FramerateTargetDMFG") or ctx.config.dmfg_target))
     except ValueError:
@@ -69,8 +76,10 @@ def build_adopt(ctx: Context, game: Game) -> Plan:
             files[rel] = _added(exe_dir, rel, comp)
 
     owned = backend.owned_ini_keys(opts)
-    missing = [f"[{s}] {k}" for s, kv in owned.items() for k in kv if i.get(s, k) is None]
     keys = {s: {k: (i.get(s, k) if i.get(s, k) is not None else v) for k, v in kv.items()} for s, kv in owned.items()}
+    if fg_unmanaged:
+        keys.get("FrameGen", {}).pop("FGInput", None)
+    missing = [f"[{s}] {k}" for s, kv in keys.items() for k in kv if i.get(s, k) is None]
     ini_bak = _script_backup(exe_dir, "OptiScaler.ini")
     ist = IniState(created=ini_bak is None, backup=None, keys=keys, original={})
     if ini_bak:
@@ -94,6 +103,12 @@ def build_adopt(ctx: Context, game: Game) -> Plan:
         plan.notes.append(files_ini_note)
     if missing:
         plan.warnings.append(f"OptiScaler.ini lacks {', '.join(missing)}; `xemfg repair` will add them")
+    if fg_unmanaged:
+        plan.warnings.append(f"live FGInput {live_fg!r} is not supported; adopted as unmanaged and left "
+                             "unchanged (no automatic recommendation is recorded)")
+    if not pairing.verified:
+        plan.notes.append("the adopted set is not a verified bundled pairing; automatic DLSSG admission and "
+                          "scoped spoof profiles are not available for it")
     if cur is not None and lo.override_mode(cur, dll) is None:
         plan.warnings.append(f"launch option {dll}=n,b is not set; `xemfg repair` will add it")
     plan.notes.append("writes .xemfg/state.json and the registry only; no game or launcher file changes")

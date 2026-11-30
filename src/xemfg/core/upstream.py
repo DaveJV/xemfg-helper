@@ -221,7 +221,8 @@ class Upstream:
         """
         import tempfile as _tf
 
-        from .fsr4 import UPSCALER, OfficialDll, _scan, pe_version
+        from .fsr4 import UPSCALER, OfficialDll, _scan
+        from .peversion import pe_file_version
 
         try:
             commit = self.f.get_json(f"https://api.github.com/repos/{SDK_REPO}/commits/{tag}")
@@ -243,7 +244,7 @@ class Upstream:
                 blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
                 if blob != entry.get("sha"):
                     raise UpstreamError(f"{name} at {tag}: download does not match the git blob GitHub lists")
-                version = pe_version(path)
+                version = pe_file_version(path)
                 models, _ = _scan(path)
                 if not version or not models:
                     raise UpstreamError(f"{name} at {tag}: no version resource or no FSR4 model found")

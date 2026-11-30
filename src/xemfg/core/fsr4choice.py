@@ -6,7 +6,7 @@ Choices (the `--fsr4` value, stored in the game's options):
     cyboman:<variant>     a cyboman build from the archive for the GPU: exact, lossy, 4.1.2l-exact, 4.1.2l-lossy
     original              what was in the slot before xemfg (nothing: OptiScaler then runs the game's own copy)
     keep                  a DLL you put there yourself; xemfg leaves it alone
-    nightly               the DLL that came with the OptiScaler nightly (what `--fsr4 none` used to mean)
+    nightly               the DLL that came with the OptiScaler nightly (always offered in the picker)
 Older values still work: exact-l / lossy-l / exact / lossy (cyboman) and none (nightly).
 
 Ini keys (OptiScaler.ini [FSR], meanings from the paired nightly's ini and OptiScaler's FSR4Models.cpp):
@@ -177,6 +177,11 @@ def list_options(profile: Profile, catalog: tuple[fsr4.OfficialDll, ...], cyboma
     if slot_before or game_has_dll:
         what = slot_before or "nothing: OptiScaler then runs the game's own copy"
         out.options.append(Option(Choice("original"), "original", what, "", "what was there before xemfg"))
+    out.options.append(Option(
+        Choice("nightly"), "nightly", "the DLL bundled with OptiScaler", "",
+        "OptiScaler detects the FSR4 model (Fsr4GpuSupport/Fsr4Model auto)"))
+    if not any(o.default for o in out.options):
+        out.options[-1].default = True  # no official/cyboman DLL fits: the nightly's own DLL is the default
     for o in out.options:
         if current is None:
             continue

@@ -197,14 +197,21 @@ def test_gpu_rules(world, tmp_path):
     assert fsr_keys(root) == ("auto", "0")  # FP8, detected by OptiScaler
 
 
-def test_unknown_gpu_and_several_gpus(world, tmp_path):
+def test_non_amd_default_falls_back_to_nightly_and_several_gpus(world, tmp_path):
     m, f = setup_sets(world)
     root = world.faugus_game("g", "Game", tmp_path / "G", TIER_FILES["native"])
     world.add_gpu(1, "0000:03:00.0", 0x10DE, 0x2684, None, driver="nvidia")
     ctx = make_ctx(world, f)
     g = ctx.resolve("Game")
-    with pytest.raises(OpError, match="will not guess"):
-        ops.install(ctx, g, apply.Request(), yes=True)
+    # an implicit default on a non-AMD card uses the bundled nightly; nothing is persisted
+    assert ops.install(ctx, g, apply.Request(), yes=True).ok
+    assert fsr(root)["kind"] == "nightly" and fsr_keys(root) == ("auto", "auto")
+    assert ctx.config.gpu == ""
+    # an explicit official/cyboman choice is refused rather than forced onto NVIDIA
+    with pytest.raises(OpError, match="not an AMD GPU"):
+        ops.install(ctx, g, apply.Request(fsr4="official", fsr4_explicit=True), yes=True)
+    with pytest.raises(OpError, match="not an AMD GPU"):
+        ops.install(ctx, g, apply.Request(fsr4="cyboman:exact", fsr4_explicit=True), yes=True)
     assert ops.install(ctx, g, apply.Request(fsr4="nightly", fsr4_explicit=True), yes=True).ok
     assert fsr(root)["kind"] == "nightly" and fsr_keys(root) == ("auto", "auto")
 

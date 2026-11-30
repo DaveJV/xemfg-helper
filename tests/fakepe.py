@@ -5,7 +5,10 @@ import struct
 
 
 def _version_info(version: str) -> bytes:
-    a, b, c, d = (int(x) for x in version.split("."))
+    parts = [int(x) for x in version.split(".")]
+    if not 1 <= len(parts) <= 4:
+        raise ValueError(f"version needs 1-4 numeric parts: {version!r}")
+    a, b, c, d = (parts + [0, 0, 0, 0])[:4]
     key = "VS_VERSION_INFO\0".encode("utf-16-le")
     head_len = 6 + len(key)
     pad = (4 - head_len % 4) % 4

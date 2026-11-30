@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from .. import fsr4 as fsr4_mod
 from ..context import Context
+from ..gpu import GpuChoice
 from ..manifest import FILE_COMPONENTS
 from ..migrate import describe_fsr4
 from ..models import Game
@@ -78,7 +79,8 @@ class UpdatePlan:
 
 
 def plan_update(ctx: Context, game: Game, only: list[str] | None = None, to: dict[str, str] | None = None,
-                allow_unverified: bool = False, dry_run: bool = False, mode: str = "update") -> UpdatePlan:
+                allow_unverified: bool = False, dry_run: bool = False, mode: str = "update",
+                gpu_choice: GpuChoice | None = None) -> UpdatePlan:
     """Move components to the newest versions (or to `to`). Pinned components stay unless named in `to`."""
     st = _state(ctx, game)
     cur = current_versions(ctx, st)
@@ -122,7 +124,8 @@ def plan_update(ctx: Context, game: Game, only: list[str] | None = None, to: dic
     if not versions and not fsr4_choice:
         return up
     req = apply.Request(mode=mode, versions=versions, allow_unverified=allow_unverified,
-                        fsr4=fsr4_choice, fsr4_explicit=bool(fsr4_choice))
+                        fsr4=fsr4_choice, fsr4_explicit=bool(fsr4_choice),
+                        gpu_choice=gpu_choice if gpu_choice is not None else GpuChoice())
     up.prep = apply.build(ctx, game, req, dry_run=dry_run)
     return up
 
@@ -151,8 +154,9 @@ def _run(ctx: Context, up: UpdatePlan, allow_unverified: bool, dry_run: bool, ye
 
 
 def update(ctx: Context, game: Game, only: list[str] | None = None, to: dict[str, str] | None = None,
-           allow_unverified=False, dry_run=False, yes=False) -> tuple[bool, UpdatePlan]:
-    up = plan_update(ctx, game, only, to, allow_unverified, dry_run)
+           allow_unverified=False, dry_run=False, yes=False,
+           gpu_choice: GpuChoice | None = None) -> tuple[bool, UpdatePlan]:
+    up = plan_update(ctx, game, only, to, allow_unverified, dry_run, gpu_choice=gpu_choice)
     return _run(ctx, up, allow_unverified, dry_run, yes), up
 
 
@@ -190,15 +194,18 @@ def previous_combination(ctx: Context, st: GameState, current: dict[str, str]) -
 
 
 def rollback(ctx: Context, game: Game, component: str | None = None, to: str | None = None,
-             allow_unverified=False, dry_run=False, yes=False) -> tuple[bool, UpdatePlan]:
+             allow_unverified=False, dry_run=False, yes=False,
+             gpu_choice: GpuChoice | None = None) -> tuple[bool, UpdatePlan]:
     st = _state(ctx, game)
     cur = current_versions(ctx, st)
+    picked = gpu_choice if gpu_choice is not None else GpuChoice()
     if component == "fsr4":
         fsr = st.components.get("fsr4", {})
         target = to or previous_version(st, "fsr4", fsr.get("choice"))
         if not target:
             raise OpError(f"{game.title}: no earlier FSR4 DLL in this game's history")
-        up = plan_update(ctx, game, ["fsr4"], {"fsr4": target}, allow_unverified, dry_run, mode="rollback")
+        up = plan_update(ctx, game, ["fsr4"], {"fsr4": target}, allow_unverified, dry_run, mode="rollback",
+                         gpu_choice=picked)
         return _run(ctx, up, allow_unverified, dry_run, yes), up
     if component:
         target = to or previous_version(st, component, cur.get(component))
@@ -218,7 +225,8 @@ def rollback(ctx: Context, game: Game, component: str | None = None, to: str | N
         target_versions = previous_combination(ctx, st, cur)
         if not target_versions:
             raise OpError(f"{game.title}: no previous combination recorded")
-    up = plan_update(ctx, game, list(target_versions), target_versions, allow_unverified, dry_run, mode="rollback")
+    up = plan_update(ctx, game, list(target_versions), target_versions, allow_unverified, dry_run, mode="rollback",
+                     gpu_choice=picked)
     return _run(ctx, up, allow_unverified, dry_run, yes), up
 
 

@@ -51,6 +51,13 @@ class Change:
     new: str
 
 
+@dataclass
+class Removal:
+    section: str
+    key: str
+    old: str
+
+
 class Ini:
     def __init__(self, text: str):
         self.lines = text.splitlines(keepends=True)
@@ -111,6 +118,16 @@ class Ini:
                     pos -= 1
             self.lines.insert(pos, new_line)
         return Change(section, key, None, value)
+
+    def remove(self, section: str, key: str) -> Removal | None:
+        """Remove the key's whole line (first match), leaving comments and every other line alone."""
+        i, _, _ = self._find(section, key)
+        if i is None:
+            return None
+        body = self.lines[i].rstrip("\r\n")
+        old = KEYLINE.match(body).group(4)
+        del self.lines[i]
+        return Removal(section, key, old)
 
 
 def plan_edit(text: str, wanted: dict[str, dict[str, str]]) -> tuple[str, list[Change]]:

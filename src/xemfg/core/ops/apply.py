@@ -1,10 +1,10 @@
 """Build plans that bring a game to a set: install, reinstall, update, rollback, repair."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from .. import ini as ini_mod
+from .. import fginput, fgpreference, ini as ini_mod, iniownership, spoofproposal
 from .. import launchopts as lo
 from ..backends import get_backend
 from ..backends.base import Options, Placement
@@ -13,7 +13,7 @@ from ..context import Context
 from ..fsutil import sha256_file, sha256_or_none
 from ..launchers import faugus_writer, steam_writer
 from .. import fsr4, fsr4choice
-from ..gpu import PROFILES, Profile
+from ..gpu import PROFILES, GpuChoice, Profile
 from ..manifest import FILE_COMPONENTS
 from ..models import Game, Tier
 from ..mods import KIND_LABELS, cyboman_build
@@ -45,6 +45,7 @@ class Request:
     allow_unverified: bool = False  # a mix upstream does not document, without asking again
     replace_kept: bool = False  # replace a DLL the user put into OptiScaler's FSR4 slot
     auto_proxy: bool = False  # proxy name taken by another mod: use the first free one instead of asking
+    gpu_choice: GpuChoice = field(default_factory=GpuChoice)  # this operation's PCI pick (never persisted here)
 
 
 @dataclass
@@ -64,17 +65,12 @@ def _timestamp() -> str:
 
 def resolve_options(ctx: Context, game: Game, req: Request, state: GameState | None) -> Options:
     rec = Options.from_dict(state.options) if state else None
-    report = ctx.compat(game)
     cfg = ctx.config
-    fg_input = req.fg_input or (rec.fg_input if rec else None) or get_backend().default_fg_input(report)
-    if not fg_input:
-        raise OpError(f"{game.title}: {report.tier.label} - {'; '.join(report.reasons)}. "
-                      "Pass --input FSRFG|FSRFG30|Upscaler to force it.")
     if req.proxy:
         proxy = req.proxy
     elif rec:
         proxy = rec.proxy
-    elif report.optiscaler_proxy and report.optiscaler_proxy.endswith(".dll"):
+    elif (report := ctx.compat(game)).optiscaler_proxy and report.optiscaler_proxy.endswith(".dll"):
         proxy = report.optiscaler_proxy  # reuse the name an existing OptiScaler already has
     else:
         proxy = cfg.default_proxy
@@ -82,52 +78,115 @@ def resolve_options(ctx: Context, game: Game, req: Request, state: GameState | N
         choice = fsr4choice.parse(req.fsr4 or (rec.fsr4 if rec else cfg.fsr4))
     except fsr4choice.ChoiceError as e:
         raise OpError(str(e)) from None
-    new_choice = rec is None or bool(req.fsr4_explicit) or req.mode == "install"
+    explicit = bool(req.fsr4_explicit)
+    new_choice = rec is None or explicit or req.mode == "install"
     profile_key = rec.gpu_profile if rec else ""
     family = rec.gpu_family if rec else cfg.gpu_family
+    fallback = ""
     if new_choice and choice.kind in ("official", "cyboman"):
-        p = gpu_profile_for(ctx, choice)
-        profile_key, family = p.key, p.cyboman or family
+        p = _recorded_profile(rec, req)
+        try:
+            if p is None:
+                p = fsr4_profile(ctx, choice, explicit=explicit, gpu_choice=req.gpu_choice)
+            if p is not None and choice.kind == "official" and not explicit:
+                try:
+                    _official_for(ctx, choice, p)  # the default only stays official when one fits
+                except OpError as e:
+                    raise _NoProfile(str(e)) from e
+        except _NoProfile as e:
+            if explicit:
+                raise
+            choice, fallback = _implicit_fallback(game, state, str(e))
+            p = None
+        if p is not None:
+            profile_key, family = p.key, p.cyboman or family
+        else:
+            profile_key = ""
     elif not profile_key and choice.kind == "official":  # an install from before GPU detection
-        profile_key = gpu_profile_for(ctx, choice).key
+        try:
+            p = fsr4_profile(ctx, choice, explicit=False, gpu_choice=req.gpu_choice)
+        except _NoProfile:
+            p = None
+        if p is not None:
+            profile_key = p.key
     return Options(
-        proxy=proxy, fg_input=fg_input, fsr4=str(choice), gpu_family=family,
+        proxy=proxy, fg_input="", fsr4=str(choice), gpu_family=family,
         dmfg_target=req.dmfg_target if req.dmfg_target is not None else (rec.dmfg_target if rec else cfg.dmfg_target),
         allow_anticheat=req.allow_anticheat or (rec.allow_anticheat if rec else False),
-        gpu_profile=profile_key,
+        gpu_profile=profile_key, fsr4_fallback=fallback,
     )
 
 
-def gpu_profile_for(ctx: Context, choice) -> "Profile":
-    """The GPU class an official or cyboman DLL is chosen for. Several GPUs: ask; unknown GPU: refuse."""
+class _NoProfile(OpError):
+    """No official/cyboman DLL fits what is selected; an implicit default falls back, an explicit one fails."""
+
+
+def _recorded_profile(rec: Options | None, req: Request) -> "Profile | None":
+    """Maintenance keeps the profile the recorded choice was made for, even if the selected GPU changed.
+
+    A new FSR4 request (`fsr4_explicit`) is not maintenance: it is validated against the GPU selected now.
+    """
+    if rec is None or rec.gpu_profile not in PROFILES or req.fsr4_explicit:
+        return None
+    if req.mode in ("update", "rollback", "repair", "install"):
+        return PROFILES[rec.gpu_profile]
+    return None
+
+
+def fsr4_profile(ctx: Context, choice, *, explicit: bool, gpu_choice: GpuChoice | None = None) -> "Profile":
+    """The GPU class an official or cyboman DLL is chosen for.
+
+    Several GPUs: ask once and keep the answer in the operation's `gpu_choice` (shared by preview and
+    rebuild). A non-AMD card, an unknown chip or a GPU with no FSR4 model has no profile: `explicit`
+    choices fail (`_NoProfile`), the implicit default falls back to the nightly's own DLL. A configured
+    PCI slot that is gone stays unresolved.
+    """
     from ..gpu import override_warning
 
-    sel = ctx.gpu_selection()
+    picked = gpu_choice if gpu_choice is not None else GpuChoice()
+    sel = ctx.gpu_selection(picked.slot)
     if sel.needs_choice:
         i = ctx.ui.pick("Which GPU do your games run on?", [g.describe() for g in sel.choices])
         if i is None:
             raise OpError(f"{sel.reason}. Run `xemfg gpu --pick`, or pass --fsr4 nightly")
-        ctx.config.gpu = sel.choices[i].slot
-        ctx.save_config()
-        sel = ctx.gpu_selection()
+        picked.slot = sel.choices[i].slot  # scoped to this operation's GpuChoice
+        sel = ctx.gpu_selection(picked.slot)
     g = sel.gpu
     if g is None:
-        raise OpError(f"{sel.reason}; xemfg needs to know the GPU to pick an FSR4 DLL (or pass --fsr4 nightly)")
+        raise _NoProfile(f"{sel.reason}; xemfg needs to know the GPU to pick an FSR4 DLL (or pass --fsr4 nightly)")
+    if not g.amd and not g.override:
+        raise _NoProfile(f"{g.vendor} {g.pci_id} is not an AMD GPU, so no official or cyboman FSR4 DLL fits. "
+                         "Pass --fsr4 nightly to use OptiScaler's own DLL")
     if not g.known and not g.override:
-        raise OpError(f"xemfg does not know this GPU ({g.describe()}) and will not guess which FSR4 DLL fits. "
-                      "Pass --fsr4 nightly to use OptiScaler's own DLL, or `xemfg gpu --override <profile>`")
+        raise _NoProfile(f"xemfg does not know this GPU ({g.describe()}) and will not guess which FSR4 DLL fits. "
+                         "Pass --fsr4 nightly to use OptiScaler's own DLL, or `xemfg gpu --override <profile>`")
     p = g.profile
     if p.model is None:
-        raise OpError(f"{p.label}: {p.note or 'no FSR4 for this GPU'}. Pass --fsr4 nightly")
+        raise _NoProfile(f"{p.label}: {p.note or 'no FSR4 for this GPU'}. Pass --fsr4 nightly")
     if choice.kind == "cyboman" and p.cyboman is None:
-        raise OpError(f"cyboman's DLLs are not offered for {p.label}: {p.note}")
+        raise _NoProfile(f"cyboman's DLLs are not offered for {p.label}: {p.note}")
     if (w := override_warning(g)):
         ctx.ui.warn(w)
     return p
 
 
+def _implicit_fallback(game: Game, state, reason: str) -> tuple[fsr4choice.Choice, str]:
+    """What an implicit default becomes when no official/cyboman DLL fits: keep a DLL already there, else nightly."""
+    slot = game.exe.parent / UPSCALER_DLL if game.exe else None
+    rec = state.files.get(UPSCALER_DLL) if state else None
+    pre_existing = bool(slot and slot.is_file() and (rec is None or rec.action == "kept"))
+    if pre_existing:
+        return fsr4choice.Choice("keep"), f"{reason}; keeping the DLL already in OptiScaler's FSR4 slot"
+    return fsr4choice.Choice("nightly"), f"{reason}; using the FSR4 DLL from the bundled OptiScaler nightly"
+
+
+def gpu_profile_for(ctx: Context, choice, gpu_choice: GpuChoice | None = None) -> "Profile":
+    """The GPU class an official or cyboman DLL is chosen for; never falls back (explicit choices)."""
+    return fsr4_profile(ctx, choice, explicit=True, gpu_choice=gpu_choice)
+
+
 def check_tier(ctx: Context, game: Game, req: Request) -> list[str]:
-    """Refuse games that are not compatible; return warnings for the plan."""
+    """Refuse hard compatibility gates; DLSSG/unknown-API admission is decided after FG evaluation."""
     r = ctx.compat(game)
     warnings = list(r.warnings)
     if r.tier == Tier.INCOMPATIBLE:
@@ -137,11 +196,6 @@ def check_tier(ctx: Context, game: Game, req: Request) -> list[str]:
         else:
             hint = " (use --allow-anticheat only for offline single-player)" if only_ac else ""
             raise OpError(f"{game.title}: not compatible - {'; '.join(r.reasons)}{hint}")
-    elif r.tier in (Tier.DLSSG_ONLY, Tier.UNKNOWN) and not req.force_tier:
-        raise OpError(f"{game.title}: {r.tier.label} - {'; '.join(r.reasons)}. "
-                      "Never installed automatically; pass --input to force it.")
-    elif r.tier == Tier.DLSSG_ONLY:
-        warnings.append("DLSS-FG-only game: needs DLSS spoofing, risky on AMD")
     return warnings
 
 
@@ -168,45 +222,275 @@ def target_versions(ctx: Context, state: GameState | None, req: Request) -> dict
     return base
 
 
-def build(ctx: Context, game: Game, req: Request, dry_run: bool = False) -> Prepared:
+@dataclass
+class FgChoice:
+    """The resolved FG input, its provenance, and the scoped spoof proposal for this operation."""
+
+    preference: fgpreference.FgPreference | None
+    decision: fginput.Decision | None
+    gpu: fginput.GpuHint
+    proposal: spoofproposal.SpoofProposal
+    live: str | None
+    managed: bool
+    recorded_input: str
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def fg_input(self) -> str | None:
+        return self.preference.fg_input if self.preference else None
+
+
+def read_live_fg(exe_dir: Path) -> str | None:
+    """The raw live FGInput, or None when the file or key is missing. Read before reset/uninstall."""
+    path = exe_dir / INI
+    if not path.is_file():
+        return None
+    return ini_mod.Ini(ini_mod.read_text(path)).get("FrameGen", "FGInput")
+
+
+def _fg_vendor_changes_decision(report, pairing: fginput.PairingEvidence) -> bool:
+    """True when AMD, NVIDIA and Intel would not make the same automatic choice."""
+    outcomes = set()
+    for vendor_id in (0x1002, 0x10DE, 0x8086):
+        d = fginput.evaluate(report.evidence, fginput.gpu_hint(vendor_id), pairing)
+        outcomes.add((d.automatic, d.fg_input))
+    return len(outcomes) > 1
+
+
+def _fg_recommendation(decision: fginput.Decision | None) -> fginput.Decision | None:
+    return decision if decision is not None and decision.admitted else None
+
+
+def _resolve_gpu_hint(ctx: Context, req: Request, game: Game,
+                      warnings: list[str]) -> fginput.GpuHint:
+    """The physical adapter's vendor for FG, scoped to this operation; never a stale slot guess."""
+    sel = ctx.gpu_selection(req.gpu_choice.slot)
+    if sel.needs_choice:
+        i = ctx.ui.pick("Which GPU do your games run on?", [g.describe() for g in sel.choices])
+        if i is None:
+            raise OpError(f"{game.title}: {sel.reason}. Run `xemfg gpu --pick`.")
+        req.gpu_choice.slot = sel.choices[i].slot
+        sel = ctx.gpu_selection(req.gpu_choice.slot)
+    if sel.gpu is None:
+        warnings.append(f"FG input: {sel.reason}; DLSSG stays manual without a physical vendor")
+        return fginput.GpuHint()
+    return fginput.hint_for(sel.gpu)
+
+
+def resolve_fg(ctx: Context, game: Game, req: Request, state: GameState | None, report,
+               pairing: fginput.PairingEvidence, *, clean_repair: bool = False) -> FgChoice:
+    """Apply explicit > recognized live > recorded > evaluator recommendation.
+
+    Target versions and the pairing must already be resolved. Swap operations keep FG settings
+    untouched and do not evaluate vendor-dependent choices.
+    """
+    exe_dir = require_exe(game)
+    live = read_live_fg(exe_dir)
+    recorded = state.options.get("fg_input") if state else None
+    maintenance = req.mode in ("update", "rollback", "repair")
+    preserve_live = maintenance or req.reset_ini or clean_repair
+    live_arg = live
+    if not preserve_live and fginput.normalize_input(live) is None:
+        live_arg = None  # a new install replaces an unknown pre-existing token
+
+    warnings: list[str] = []
+    if req.mode == "swap":
+        if live is not None:
+            recognized = fginput.normalize_input(live)
+            if recognized:
+                known, managed = recognized, True
+            else:
+                known = (fginput.normalize_input(recorded)
+                         or fginput.normalize_input(report.fg_input) or "")
+                managed = False  # preserve an unmanaged live token; do not let swap replay it
+        else:
+            known = (fginput.normalize_input(recorded) or fginput.normalize_input(report.fg_input) or "")
+            managed = bool(known)
+        return FgChoice(None, None, fginput.GpuHint(), spoofproposal.SpoofProposal(None), live,
+                        managed, known, warnings)
+
+    unknown = fginput.evaluate(report.evidence, fginput.GpuHint(), pairing)
+    try:
+        pref = fgpreference.resolve_fg_preference(
+            explicit=req.fg_input, live=live_arg, recorded=recorded,
+            recommendation=_fg_recommendation(unknown), reset=req.reset_ini, clean_repair=clean_repair)
+    except fgpreference.FgPreferenceError as e:
+        raise OpError(str(e)) from None
+    if pref.blocked:
+        raise OpError(f"{game.title}: {pref.blocked}")
+
+    # A known non-DLSSG choice does not need a vendor. DLSSG needs one only when a verified
+    # proposal can use it; an unverified pairing stays manual without a new recipe.
+    needs_gpu = (pref.fg_input == fginput.DLSSG and pairing.verified) or (
+        pref.fg_input is None and not pref.unmanaged and bool(unknown.candidates)
+        and _fg_vendor_changes_decision(report, pairing))
+    decision = unknown
+    gpu = fginput.GpuHint()
+    if needs_gpu:
+        gpu = _resolve_gpu_hint(ctx, req, game, warnings)
+        decision = fginput.evaluate(report.evidence, gpu, pairing)
+        try:
+            pref = fgpreference.resolve_fg_preference(
+                explicit=req.fg_input, live=live_arg, recorded=recorded,
+                recommendation=_fg_recommendation(decision), reset=req.reset_ini,
+                clean_repair=clean_repair)
+        except fgpreference.FgPreferenceError as e:
+            raise OpError(str(e)) from None
+        if pref.blocked:
+            raise OpError(f"{game.title}: {pref.blocked}")
+
+    if pref.unmanaged:
+        warnings.append(f"live FGInput {pref.live_token!r} is not supported; left unchanged "
+                        "and no new spoof keys are applied")
+    elif pref.origin == fgpreference.RECOMMENDATION and pref.fg_input == fginput.DLSSG:
+        warnings.append("FG input chosen by the evaluator; runtime behaviour is not verified")
+
+    if pref.selected and pref.fg_input == fginput.DLSSG:
+        support = decision.dlssg_support
+        if support in (fginput.DLSSG_ABSENT, fginput.DLSSG_UNSUPPORTED):
+            detail = "; ".join(decision.blockers or decision.reasons) or "no DLSSG route"
+            raise OpError(f"{game.title}: DLSSG is not supported here: {detail}")
+        if support == fginput.DLSSG_MANUAL:
+            warnings.append("DLSSG is a manual/uncertain choice: "
+                            + ("; ".join(decision.blockers) or "verify it at runtime"))
+        elif pref.origin != fgpreference.RECOMMENDATION:
+            warnings.append("DLSSG is a recorded/explicit choice, not a new automatic recommendation")
+
+    proposal = spoofproposal.SpoofProposal(None)
+    if pref.selected and pref.fg_input == fginput.DLSSG:
+        proposal = spoofproposal.propose_dlssg_spoof_keys(
+            vendor=gpu.vendor, pairing=pairing, fg_input=pref.fg_input,
+            graphics_apis=report.evidence.graphics_apis)
+        if not proposal.applies:
+            warnings.append("FG spoof: no scoped DLSSG profile was applied ("
+                            + "; ".join(proposal.reasons) + ")")
+
+    if pref.selected:
+        recorded_input = pref.fg_input
+    else:
+        recorded_input = fginput.normalize_input(recorded) or ""
+    return FgChoice(pref, decision, gpu, proposal, live, pref.selected, recorded_input, warnings)
+
+
+def admit_fg(game: Game, req: Request, report, fg: FgChoice) -> None:
+    """Hard gates after evaluation: automatic DLSSG single install, manual explicit, no batch promotion."""
+    if req.mode != "install" or fg.preference is None:
+        return
+    chosen = fg.preference.fg_input
+    if report.tier == Tier.INCOMPATIBLE:  # anti-cheat override already handled
+        if chosen is None and not fg.preference.unmanaged:
+            raise OpError(f"{game.title}: no frame-generation input was found for this game; "
+                          "pass --input FSRFG|FSRFG30|DLSSG|Upscaler to choose one.")
+        return
+    if report.tier == Tier.DLSSG_ONLY:
+        if chosen == fginput.DLSSG:
+            return
+        if chosen is None:
+            raise OpError(f"{game.title}: {report.tier.label} - {'; '.join(report.reasons)}. "
+                          "Verified DLSSG was not admitted; pass --input DLSSG to force it manually.")
+        if req.force_tier:
+            fg.warnings.append(f"forced {chosen} input on a DLSS-FG-only game")
+            return
+        raise OpError(f"{game.title}: {report.tier.label} - {'; '.join(report.reasons)}. "
+                      "Never installed automatically; pass --input to force it.")
+    if report.tier == Tier.UNKNOWN:
+        if chosen is None:
+            raise OpError(f"{game.title}: {report.tier.label} - {'; '.join(report.reasons)}. "
+                          "Unknown graphics API; pass --input FSRFG|FSRFG30|DLSSG|Upscaler to choose manually.")
+        if fg.preference.origin != fgpreference.EXPLICIT:
+            raise OpError(f"{game.title}: {report.tier.label} - {'; '.join(report.reasons)}. "
+                          "Unknown graphics API; pass --input FSRFG|FSRFG30|DLSSG|Upscaler to choose manually.")
+    if chosen is None and not fg.preference.unmanaged:
+        raise OpError(f"{game.title}: no frame-generation input was found for this game; "
+                      "pass --input FSRFG|FSRFG30|DLSSG|Upscaler to choose one.")
+
+
+@dataclass
+class _Inputs:
+    state: GameState | None
+    backend: object
+    report: object
+    opts: Options
+    versions: dict[str, str]
+    xset: object
+    set_id: str
+    unverified: list[str]
+    pairing: fginput.PairingEvidence
+    fg: FgChoice
+    warnings: list[str]
+
+
+def prepare_inputs(ctx: Context, game: Game, req: Request, *, clean_repair: bool = False) -> _Inputs:
+    """Resolve versions, pairing, FSR4 and FG in the order the install needs."""
     exe_dir = require_exe(game)
     state = ctx.state(exe_dir)
     backend = get_backend(state.backend if state else "xemfg")
+    report = ctx.compat(game)
     if req.mode == "install":
         warnings = check_tier(ctx, game, req)
     else:
         if state is None:
             raise OpError(f"{game.title}: not installed by xemfg (no {STATE_DIR}/state.json)")
         warnings = []
-        r = ctx.compat(game)
-        if r.anti_cheat and not (req.allow_anticheat or state.options.get("allow_anticheat")):
-            raise OpError(f"{game.title}: anti-cheat ({', '.join(r.anti_cheat)}) found; xemfg does not replace "
+        if report.anti_cheat and not (req.allow_anticheat or state.options.get("allow_anticheat")):
+            raise OpError(f"{game.title}: anti-cheat ({', '.join(report.anti_cheat)}) found; xemfg does not replace "
                           "game files there (--allow-anticheat only for offline single-player)")
-    opts = resolve_options(ctx, game, req, state)
-    choice = fsr4choice.parse(opts.fsr4)
+
     versions = target_versions(ctx, state, req)
     xset = ctx.manifest.compose(versions)
-    set_id = xset.id
-    unverified = ctx.manifest.unverified(versions)
+    pairing = fginput.pairing_evidence(ctx.manifest, versions)
+    opts = resolve_options(ctx, game, req, state)
+    fg = resolve_fg(ctx, game, req, state, report, pairing, clean_repair=clean_repair)
+    opts.fg_input = fg.recorded_input
+    admit_fg(game, req, report, fg)
+    warnings += fg.warnings
+    return _Inputs(state, backend, report, opts, versions, xset, xset.id,
+                   ctx.manifest.unverified(versions), pairing, fg, warnings)
+
+
+def preflight_clean_repair(ctx: Context, game: Game, req: Request) -> Request:
+    """Validate the captured input and target pairing before an uninstall starts."""
+    inputs = prepare_inputs(ctx, game, req, clean_repair=True)
+    if inputs.fg.preference is None or inputs.fg.preference.fg_input is None:
+        raise OpError(f"{game.title}: clean repair needs a supported FG input; "
+                      "run `xemfg fg-input set` or `xemfg install --input` first")
+    choice = fsr4choice.parse(inputs.opts.fsr4)
+    if choice.kind == "keep" and not (require_exe(game) / UPSCALER_DLL).is_file():
+        raise OpError(f"{game.title}: --fsr4 keep, but OptiScaler's FSR4 slot is empty")
+    return replace(req, fg_input=inputs.fg.preference.fg_input, force_tier=True)
+
+
+
+def build(ctx: Context, game: Game, req: Request, dry_run: bool = False) -> Prepared:
+    exe_dir = require_exe(game)
+    inputs = prepare_inputs(ctx, game, req)
+    state, backend, report = inputs.state, inputs.backend, inputs.report
+    opts, versions, xset = inputs.opts, inputs.versions, inputs.xset
+    set_id, unverified = inputs.set_id, inputs.unverified
+    choice = fsr4choice.parse(opts.fsr4)
     osh = ctx.manifest.optiscaler_hashes()
 
     # ---- proxy conflicts: another mod (ReShade, Special K, an ASI loader ...) may hold the name
     proxy_note = _choose_proxy(ctx, game, exe_dir, opts, req, state, osh)
-    report = ctx.compat(game)
     managed_proxy = state.options.get("proxy") if state else None
     if report.optiscaler_proxy and report.optiscaler_proxy not in (opts.proxy, managed_proxy):
         raise ConflictError(f"OptiScaler is already installed as {report.optiscaler_proxy}; "
                             f"use --proxy {report.optiscaler_proxy} so there is only one copy")
 
     plan = Plan(f"{req.mode} {xset.id} -> {game.title}", base=exe_dir)
-    plan.warnings += warnings
+    plan.warnings += inputs.warnings
     if proxy_note:
         plan.warnings.append(proxy_note)
     if unverified:
         plan.warnings.append("UNVERIFIED COMBINATION (upstream does not document it; it may crash): "
                              + "; ".join(unverified))
     if req.mode == "install":
-        _note_fsr4(ctx, game, plan)
+        _note_fsr4(ctx, game, plan, req.gpu_choice)
+    if opts.fsr4_fallback:
+        plan.notes.append(f"FSR4: {opts.fsr4_fallback}")
+    if inputs.fg.preference is not None:
+        plan.notes.append(f"FG input: {inputs.fg.recorded_input or '-'}"
+                          f" ({inputs.fg.preference.origin})")
     ts = _timestamp()
     backup_dir = f"{STATE_DIR}/backups/{ts}"
 
@@ -232,7 +516,7 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False) -> Prep
 
     # ---- what goes where
     cache = ctx.cache(xset)
-    official = _official_for(ctx, choice, opts) if not keep_fsr4 else None
+    official = _official_for(ctx, choice, PROFILES.get(opts.gpu_profile or "")) if not keep_fsr4 else None
     if official:  # record the exact version: repair and update never move it silently
         choice = fsr4choice.Choice("official", official[0].version)
         opts.fsr4 = str(choice)
@@ -309,11 +593,11 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False) -> Prep
         files[UPSCALER_DLL] = ManagedFile("kept", sha256_or_none(up_path) or "", None, sha256_or_none(up_path), "fsr4")
 
     new_state.files = files
-    _record_components(ctx, new_state, state, versions, opts, xset, choice, official, keep_fsr4)
+    _record_components(ctx, new_state, state, versions, opts, xset, choice, official, keep_fsr4, req.gpu_choice)
 
     # ---- OptiScaler.ini
     _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, backup_dir,
-              existing_setup=bool(report.optiscaler_proxy))
+              existing_setup=bool(report.optiscaler_proxy), fg=inputs.fg)
 
     # ---- launch options
     _plan_launch(ctx, plan, game, state, new_state, opts, backend)
@@ -329,6 +613,10 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False) -> Prep
         _keep_in_store(ctx, game, exe_dir, new_state)
 
     plan.after.append(commit)
+    picked_slot = req.gpu_choice.slot
+    if picked_slot and ctx.config.gpu != picked_slot:
+        # captured from this operation's Request: a later operation cannot leak a stale pick into this plan
+        plan.after.append(lambda slot=picked_slot: ctx.persist_gpu_choice(slot))
     return Prepared(game, plan, opts, set_id, versions=versions, unverified=unverified)
 
 
@@ -380,11 +668,10 @@ def _q_game(game: Game) -> str:
 SLOT = {"dx12": UPSCALER_DLL, "vk": "OptiScaler/amd_fidelityfx_upscaler_vk.dll"}
 
 
-def _official_for(ctx: Context, choice, opts: Options) -> list:
+def _official_for(ctx: Context, choice, profile: "Profile | None") -> list:
     """The official DLL(s) for an `official` choice: dx12, plus vk when that version has one."""
     if choice.kind != "official":
         return []
-    profile = PROFILES.get(opts.gpu_profile or "")
     cat = fsr4.catalog(ctx.manifest)
     if choice.arg:
         dx = next((d for d in cat if d.api == "dx12" and d.version == choice.arg), None)
@@ -485,7 +772,8 @@ def history_versions(comps: dict) -> dict[str, str]:
 
 
 def _record_components(ctx: Context, new_state: GameState, state: GameState | None, versions: dict[str, str],
-                       opts: Options, xset, choice=None, official=None, kept: bool = False) -> None:
+                       opts: Options, xset, choice=None, official=None, kept: bool = False,
+                       gpu_choice: GpuChoice | None = None) -> None:
     """Schema 2: each component's version, what the FSR4 slot holds, and the GPU it was chosen for."""
     from ..migrate import fsr4_component
 
@@ -514,16 +802,16 @@ def _record_components(ctx: Context, new_state: GameState, state: GameState | No
     for k, c in comps.items():  # pins stay
         c["pinned"] = bool(state and state.pinned(k))
     new_state.components = comps
-    g = ctx.gpu_selection().gpu
+    g = ctx.gpu_selection(gpu_choice.slot if gpu_choice else "").gpu
     if g is not None:
         new_state.gpu = {"profile": g.profile.key, "slot": g.slot, "chip": g.chip, "override": bool(g.override)}
 
 
-def _note_fsr4(ctx: Context, game: Game, plan: Plan) -> None:
+def _note_fsr4(ctx: Context, game: Game, plan: Plan, gpu_choice: GpuChoice | None = None) -> None:
     """What the game ships and which GPU xemfg sees (read-only; shown in the plan)."""
     from .. import fsr4
 
-    sel = ctx.gpu_selection()
+    sel = ctx.gpu_selection(gpu_choice.slot if gpu_choice else "")
     plan.notes.append(f"GPU: {sel.gpu.describe()}" if sel.gpu else f"GPU: {sel.reason}")
     for d in fsr4.scan_game(game.exe.parent, game.install_dir, ctx.manifest.cyboman_by_hash()):
         if d.location != "game":
@@ -584,14 +872,25 @@ def _revert_file(plan: Plan, exe_dir: Path, rel: str, mf: ManagedFile) -> None:
             plan.delete(bk, note="backup no longer needed")
 
 
+def _note_ownership(plan: Plan, result: iniownership.OwnershipResult) -> None:
+    for label in result.adopted:
+        plan.notes.append(f"spoof key {label} is now managed")
+    for label in result.released:
+        plan.notes.append(f"spoof key {label} released")
+    for conflict in result.conflicts:
+        plan.warnings.append(f"spoof key {conflict}")
+
+
 def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, backup_dir,
-              existing_setup: bool = False) -> None:
+              existing_setup: bool = False, fg: FgChoice | None = None) -> None:
     import copy
 
     path = exe_dir / INI
     exists = path.is_file()
     fresh = state is None
     ist = copy.deepcopy(state.ini) if state else IniState()
+    touch_fg = req.mode != "swap" and fg is not None and fg.preference is not None
+    managed_fg = bool(touch_fg and fg is not None and fg.managed)
     swap_only = None
     if req.mode in ("repair", "swap") and state and state.ini.keys:
         owned = copy.deepcopy(state.ini.keys)  # recorded values; other keys are the user's
@@ -602,8 +901,20 @@ def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, bac
                    if k in ("Fsr4GpuSupport", "Fsr4Model")}
             owned.setdefault("FSR", {}).update(fsr)
             swap_only = {"FSR": dict(fsr)}
+            if fg is not None and fg.managed:
+                owned.setdefault("FrameGen", {})["FGInput"] = opts.fg_input
+            if fg is not None and fg.managed and fg.live is None:  # only repair a missing FGInput
+                fgv = backend.owned_ini_keys(opts).get("FrameGen", {}).get("FGInput")
+                if fgv:
+                    owned.setdefault("FrameGen", {})["FGInput"] = fgv
+                    swap_only.setdefault("FrameGen", {})["FGInput"] = fgv
     else:
         owned = backend.owned_ini_keys(opts)
+    if touch_fg:
+        if managed_fg:
+            owned.setdefault("FrameGen", {})["FGInput"] = opts.fg_input
+        else:
+            owned.get("FrameGen", {}).pop("FGInput", None)
     ist.keys = owned
     new_state.ini = ist
 
@@ -647,6 +958,55 @@ def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, bac
                     wanted.setdefault(sec, {}).setdefault(k, v)
     if fresh:
         ist.original = {sec: {k: (before.get(sec, k) if exists else None) for k in kv} for sec, kv in wanted.items()}
+
+    # ---- scoped spoof ownership, separate from the regularly replayed INI keys
+    if req.reset_ini:
+        ist.spoof_ownership = []
+    records = [iniownership.OwnedKey(**r) for r in ist.spoof_ownership
+               if set(r) == {"section", "key", "original", "last_write"}]
+    # Scoped keys must never be replayed by ordinary repair after the ownership check.
+    prior_scoped = {(r.section.casefold(), r.key.casefold()) for r in records}
+    for sec, kv in wanted.items():
+        for key in list(kv):
+            if (sec.casefold(), key.casefold()) in prior_scoped:
+                del kv[key]
+    if touch_fg and not managed_fg:
+        # An unrecognized live value stays exactly where it is; do not touch spoof keys either.
+        wanted.get("FrameGen", {}).pop("FGInput", None)
+    elif touch_fg and managed_fg:
+        wanted.setdefault("FrameGen", {})["FGInput"] = opts.fg_input
+        proposed = fg.proposal.as_mapping() if fg is not None and fg.proposal.applies else {}
+        route_is_dlssg = fg is not None and fg.fg_input == fginput.DLSSG
+        if proposed:
+            proposed_names = {(s.casefold(), k.casefold()) for s, kv in proposed.items() for k in kv}
+            kept = [r for r in records
+                    if (r.section.casefold(), r.key.casefold()) in proposed_names]
+            obsolete = [r for r in records
+                        if (r.section.casefold(), r.key.casefold()) not in proposed_names]
+            if obsolete:
+                result = iniownership.restore_spoof_keys(base_text, obsolete)
+                base_text = result.text
+                _note_ownership(plan, result)
+            result = iniownership.apply_spoof_keys(base_text, proposed, kept)
+            base_text = result.text
+            records = list(result.records)
+            _note_ownership(plan, result)
+        elif route_is_dlssg:
+            # Still DLSSG, but the pairing/vendor is uncertain: keep existing ownership, add no recipe.
+            pass
+        else:
+            if records:
+                result = iniownership.restore_spoof_keys(base_text, records)
+                base_text = result.text
+                _note_ownership(plan, result)
+            records = []
+        ist.spoof_ownership = [asdict(r) for r in records]
+        active_scoped = {(r.section.casefold(), r.key.casefold()) for r in records}
+        for mapping in (ist.keys, ist.original):
+            for sec, kv in mapping.items():
+                for key in list(kv):
+                    if (sec.casefold(), key.casefold()) in prior_scoped - active_scoped:
+                        del kv[key]
 
     new_text, changes = ini_mod.plan_edit(base_text, wanted)
     old_disk = ini_mod.read_text(path) if exists else ""

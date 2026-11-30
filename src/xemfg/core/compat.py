@@ -5,8 +5,10 @@ import os
 import struct
 from pathlib import Path
 
+from .fginput import DLSS_FG, DLSS_SR, DllVersion, FgEvidence, StreamlineEvidence, with_conflicts
 from .models import CompatReport, ForeignProxy, Game, Tier
 from .mods import classify, cyboman_build, optiscaler_version
+from .peversion import pe_file_version
 from .platform import OTHER_PROXY_NAMES, PROXY_NAMES
 
 ANTI_CHEAT_DIRS = {"easyanticheat": "EasyAntiCheat", "easyanticheat_eos": "EasyAntiCheat",
@@ -166,6 +168,54 @@ def analyze(game: Game, optiscaler_hashes: set[str] | None = None,
                 for renderer in files[name]:
                     if renderer.parent == exe_dir:
                         r.graphics_api.extend(api for api in graphics_apis(renderer) if api not in r.graphics_api)
+
+    # --- frame generation evidence; hardware (the GPU) is added only by core/fginput.py
+    def rel(path: Path) -> str:
+        try:
+            return path.relative_to(game.install_dir).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+    def dll_version(name: str, path: Path) -> DllVersion:
+        return DllVersion(name, pe_file_version(path), rel(path))
+
+    def preferred(name: str) -> DllVersion | None:
+        paths = files.get(name)
+        if not paths:
+            return None
+        path = next((p for p in paths if p.parent == exe_dir), sorted(paths, key=str)[0])
+        return dll_version(name, path)
+
+    plugins = tuple(dll_version(name, path)
+                    for name in sorted(k for k in files if k.startswith("sl.") and k.endswith(".dll"))
+                    for path in sorted(files[name], key=str))
+    fsr_names = sorted(k for k in files
+                       if k.endswith(".dll")
+                       and k.startswith(("amd_fidelityfx_", "ffx_fsr3", "ffx_frameinterpolation")))
+    fsr_dlls = tuple(v for name in fsr_names if (v := preferred(name)) is not None)
+    evidence = with_conflicts(FgEvidence(
+        graphics_apis=tuple(r.graphics_api),
+        fsr_fg="fsrfg" in r.inputs,
+        fsr30_fg="fsr30fg" in r.inputs,
+        fsr31_upscaler="fsr31" in r.inputs,
+        fsr_dlls=fsr_dlls,
+        dlss_upscaling=preferred(DLSS_SR),
+        xess="xess" in r.inputs,
+        nvngx_dlssg=preferred(DLSS_FG),
+        streamline=StreamlineEvidence(plugins),
+    ))
+    r.evidence = evidence
+    version_bits = []
+    if evidence.dlss_upscaling and evidence.dlss_upscaling.version:
+        version_bits.append(f"DLSS upscaling {evidence.dlss_upscaling.version}")
+    if evidence.dlss_framegen_dll and evidence.dlss_framegen_dll.version:
+        version_bits.append(f"DLSS FG {evidence.dlss_framegen_dll.version}")
+    if evidence.streamline.version:
+        version_bits.append(f"Streamline SDK {evidence.streamline.version}")
+    if version_bits:
+        r.flags.append("; ".join(version_bits))
+    for conflict in evidence.conflicts:
+        r.warnings.append(f"DLSS evidence conflict: {conflict}")
 
     # --- proxies already present in the exe folder
     for name in (*PROXY_NAMES, *OTHER_PROXY_NAMES):

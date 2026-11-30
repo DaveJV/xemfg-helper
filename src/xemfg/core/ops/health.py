@@ -7,6 +7,7 @@ from pathlib import Path
 from .. import ini as ini_mod
 from .. import launchopts as lo
 from ..context import Context
+from ..fginput import normalize_input
 from ..fsutil import sha256_or_none
 from ..models import Game
 from ..mods import KIND_LABELS, cyboman_build, optiscaler_version
@@ -94,9 +95,23 @@ def check_entry(ctx: Context, e: Entry) -> Health:
             for k, v in kv.items():
                 if (sec.lower(), k.lower()) in ini_mod.USER_PREFERENCES:
                     continue
+                if sec.casefold() == "framegen" and k.casefold() == "fginput":
+                    continue  # handled below: a recognized overlay rewrite is not drift
                 cur = i.get(sec, k)
                 if not ini_mod.values_equal(cur, v):
                     h.add("drifted", f"ini [{sec}] {k} = {cur} (xemfg set {v})", f"xemfg repair {_q(e)}")
+        recorded_fg = _recorded_ini(st.ini.keys, "FrameGen", "FGInput")
+        if recorded_fg is not None:
+            live_fg = i.get("FrameGen", "FGInput")
+            if live_fg is None:
+                h.add("drifted", f"ini [FrameGen] FGInput is missing (xemfg set {recorded_fg})",
+                      f"xemfg repair {_q(e)}")
+            elif normalize_input(live_fg) is None:
+                h.add("info", f"ini [FrameGen] FGInput = {live_fg!r} is not a supported input; "
+                              "left unchanged as unmanaged")
+            elif not ini_mod.values_equal(live_fg, recorded_fg):
+                h.add("info", f"ini [FrameGen] FGInput = {live_fg} (xemfg recorded {recorded_fg}); "
+                              "recognized change kept, not drift")
 
     # launch options, runner
     if game is not None:
@@ -141,6 +156,17 @@ def check_entry(ctx: Context, e: Entry) -> Health:
 
 def _q(e: Entry) -> str:
     return e.appid or (e.gameid if e.key.startswith("faugus:") else f'"{e.title}"')
+
+
+def _recorded_ini(keys: dict[str, dict[str, str]], section: str, key: str) -> str | None:
+    """The recorded value for a section/key regardless of its spelling; None when not recorded."""
+    for sec, values in keys.items():
+        if sec.casefold() != section.casefold():
+            continue
+        for k, v in values.items():
+            if k.casefold() == key.casefold():
+                return v
+    return None
 
 
 def list_health(ctx: Context, include_removed: bool = False) -> list[Health]:

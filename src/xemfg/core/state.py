@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .fsutil import atomic_write_bytes, read_json, write_json
+from .plan import FileSnapshot, PlanError, StagedWrite
 
 STATE_DIR = ".xemfg"
 
@@ -32,6 +34,7 @@ class IniState:
     backup: str | None = None
     keys: dict[str, dict[str, str]] = field(default_factory=dict)  # xemfg-owned keys and their values
     original: dict[str, dict[str, str | None]] = field(default_factory=dict)  # values before xemfg
+    spoof_ownership: list[dict] = field(default_factory=list)  # scoped spoof keys: section, key, original, last_write
 
 
 @dataclass
@@ -70,8 +73,15 @@ class GameState:
         return exe_dir / STATE_DIR / "state.json"
 
     @classmethod
-    def load(cls, exe_dir: Path) -> "GameState | None":
-        d = read_json(cls.path(exe_dir), None)
+    def load(cls, exe_dir: Path, *, snapshot: FileSnapshot | None = None) -> "GameState | None":
+        """Load state. With `snapshot`, derive it from those bytes instead of re-reading disk."""
+        path = cls.path(exe_dir)
+        if snapshot is None:
+            d = read_json(path, None)
+        else:
+            if Path(snapshot.path) != path:
+                raise PlanError(f"snapshot is for {snapshot.path}, not {path}")
+            d = json.loads(snapshot.content) if snapshot.present else None
         if not d:
             return None
         d["files"] = {k: ManagedFile(**v) for k, v in d.get("files", {}).items()}
@@ -89,6 +99,39 @@ class GameState:
             if old and old.get("schema", 1) < 2 and not bk.exists():
                 atomic_write_bytes(bk, path.read_bytes())  # byte-for-byte copy
         write_json(path, asdict(self))
+
+    def staged_save(self, exe_dir: Path, *, snapshot: FileSnapshot | None = None) -> StagedWrite:
+        """Serialize exactly like save() without writing or mutating this instance.
+
+        Stage the result on a Plan to journal the state file and its schema 1 backup together
+        with the plan's other writes. Pass the `FileSnapshot` used to load this state so the
+        migration backup is the captured bytes and a stale file is rejected. `publish` applies
+        save()'s only in-memory change (claiming schema 2) after the whole plan commits.
+        """
+        path = self.path(exe_dir)
+        if snapshot is not None and Path(snapshot.path) != path:
+            raise PlanError(f"snapshot is for {snapshot.path}, not {path}")
+        schema = 2 if self.components else self.schema
+        backup_path = backup_data = None
+        if self.components:
+            if snapshot is None:
+                old = read_json(path, None)
+            elif snapshot.present:
+                old = json.loads(snapshot.content)
+            else:
+                old = None
+            bk = path.with_name("state.v1.json")
+            if old and old.get("schema", 1) < 2 and not bk.exists():
+                backup_path = bk
+                backup_data = snapshot.content if snapshot is not None else path.read_bytes()
+
+        def publish() -> None:
+            self.schema = schema
+
+        data = asdict(self)
+        data["schema"] = schema
+        payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()  # same as write_json
+        return StagedWrite(path, payload, backup_path, backup_data, note="state", publish=publish)
 
     def pinned(self, component: str) -> bool:
         return bool(self.components.get(component, {}).get("pinned"))

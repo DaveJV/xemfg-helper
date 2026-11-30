@@ -4,10 +4,12 @@ Entries are only dropped by `xemfg prune`; uninstall marks them removed.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .fsutil import atomic_write_bytes, read_json, write_json
+from .plan import FileSnapshot, PlanError, StagedWrite
 from .state import now
 
 
@@ -46,8 +48,15 @@ class Registry:
     steam_queue: dict[str, dict] = field(default_factory=dict)  # appid -> {options, key, title, queued_at}
 
     @classmethod
-    def load(cls, path: Path) -> "Registry":
-        d = read_json(path, {})
+    def load(cls, path: Path, *, snapshot: FileSnapshot | None = None) -> "Registry":
+        """Load the registry. With `snapshot`, derive it from those bytes instead of disk."""
+        path = Path(path)
+        if snapshot is None:
+            d = read_json(path, {})
+        else:
+            if Path(snapshot.path) != path:
+                raise PlanError(f"snapshot is for {snapshot.path}, not {path}")
+            d = json.loads(snapshot.content) if snapshot.present else {}
         entries = {k: Entry(**v) for k, v in d.get("installs", {}).items()}
         return cls(path, entries, d.get("steam_queue", {}))
 
@@ -59,6 +68,30 @@ class Registry:
             atomic_write_bytes(bk, self.path.read_bytes())  # byte-for-byte copy
         write_json(self.path, {"schema": 2, "installs": {k: asdict(v) for k, v in self.entries.items()},
                                "steam_queue": self.steam_queue})
+
+    def staged_save(self, *, snapshot: FileSnapshot | None = None) -> StagedWrite:
+        """Serialize exactly like save() without writing; stage it on a Plan to journal it.
+
+        Pass the `FileSnapshot` used to load this registry so the migration backup is the
+        captured bytes and a stale file is rejected.
+        """
+        if snapshot is not None and Path(snapshot.path) != self.path:
+            raise PlanError(f"snapshot is for {snapshot.path}, not {self.path}")
+        if snapshot is None:
+            old = read_json(self.path, None)
+        elif snapshot.present:
+            old = json.loads(snapshot.content)
+        else:
+            old = None
+        bk = self.path.with_name("registry.v1.json")
+        backup_path = backup_data = None
+        if old and old.get("schema", 1) < 2 and not bk.exists():
+            backup_path = bk
+            backup_data = snapshot.content if snapshot is not None else self.path.read_bytes()
+        payload = {"schema": 2, "installs": {k: asdict(v) for k, v in self.entries.items()},
+                   "steam_queue": self.steam_queue}
+        data = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode()  # same as write_json
+        return StagedWrite(self.path, data, backup_path, backup_data, note="registry")
 
     def active(self) -> list[Entry]:
         return [e for e in self.entries.values() if e.status == "installed"]

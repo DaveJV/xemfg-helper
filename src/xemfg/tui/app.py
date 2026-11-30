@@ -18,6 +18,7 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Pr
 from textual.worker import get_current_worker
 
 from ..core.context import Context, RootError
+from ..core.gpu import GpuChoice
 from ..core.models import Game, Tier
 from ..core.ops import apply
 from ..core.ops.common import OpError
@@ -329,6 +330,7 @@ class XemfgApp(App):
                     yield Button("Repair", id="repair", compact=True)
                     yield Button("Diagnose", id="diagnose", compact=True)
                     yield Button("Status", id="status", compact=True)
+                    yield Button("FG input", id="fg-input", compact=True)
                     yield Button("FSR4 DLL", id="fsr4-swap", compact=True)
                     yield Button("Uninstall", id="uninstall", variant="error", compact=True)
                 yield FitTable(id="installed-table", cursor_type="row", zebra_stripes=True, classes="panel")
@@ -536,21 +538,38 @@ class XemfgApp(App):
         """Build plans (downloads and verifies files on the first run), then ask once."""
         preps, failed = [], []
         self.install_requests = {}
+        picked = GpuChoice()  # one logical install: shared by every plan and by the rebuild after confirmation
         for g in games:
             try:
                 self.ctx.ensure_exe(g)
                 # several games: a taken proxy name gets the first free one (the plan says so); one game: asks
-                req = apply.Request(auto_proxy=len(games) > 1 or dry)
-                if len(games) == 1 and not dry:  # one game: choose its FSR4 DLL; several: the newest official
+                req = apply.Request(auto_proxy=len(games) > 1 or dry, gpu_choice=picked)
+                if len(games) == 1 and not dry:  # one game: evidence-based FG input, then its FSR4 DLL
+                    from ..core.ops import fgstatus
+
+                    try:
+                        view = fgstatus.build_status(self.ctx, g)
+                    except Exception as e:
+                        self.post_log(f"[$warning]FG input evidence: {e}[/]")
+                    else:
+                        if fgstatus.offer_install_picker(view):
+                            chosen_input = fgstatus.pick_input(self.ctx, g, view)
+                            if chosen_input is None:
+                                self.post_log("install cancelled")
+                                self.install_requests = {}
+                                return
+                            req.fg_input = chosen_input
+                            req.force_tier = True  # the user explicitly chose this input
                     from ..core.ops.fsr4swap import pick
 
                     try:
-                        chosen = pick(self.ctx, g, for_install=True)
+                        chosen = pick(self.ctx, g, for_install=True, gpu_choice=picked)
                     except OpError as e:
                         self.post_log(f"[$warning]{e}[/]")
                         chosen = ""
                     if chosen is None:
                         self.post_log("install cancelled")
+                        self.install_requests = {}
                         return
                     if chosen:
                         req.fsr4, req.fsr4_explicit = chosen, chosen != "keep"
@@ -565,15 +584,19 @@ class XemfgApp(App):
         if failed:
             text += "\n\nNOT INSTALLABLE:\n" + "\n".join(failed)
         if dry:
+            self.install_requests = {}
             self.call_from_thread(self.push_screen, PlanScreen("Dry run (nothing is written)", text, ""))
             return
         if not preps:
+            self.install_requests = {}
             self.call_from_thread(self.push_screen, PlanScreen("Nothing to install", text, ""))
             return
 
         def after(ok):
             if ok:
                 self.run_install([p.game for p in preps])
+            else:
+                self.install_requests = {}  # cancelled: drop this operation's GPU pick and requests
 
         self.call_from_thread(self.push_screen, PlanScreen(f"Install XeMFG into {len(preps)} game(s)?", text, "Install"),
                               after)
@@ -595,6 +618,7 @@ class XemfgApp(App):
                 self.post_log(f"[$error]{g.title}: {e}[/]")
         self.post_progress(n, n)
         self.selected.clear()
+        self.install_requests = {}  # the operation is complete; do not carry its GPU pick forward
         self.load_library()
 
     def _set_status(self, key: str, status: str) -> None:
@@ -744,19 +768,49 @@ class XemfgApp(App):
         if g:
             self.fsr4_swap(g)
 
+    @on(Button.Pressed, "#fg-input")
+    def btn_fg_input(self) -> None:
+        g = self._selected_installed()
+        if g:
+            self.fg_input_change(g)
+
+    @work(thread=True, exclusive=True, group="op")
+    def fg_input_change(self, g: Game) -> None:
+        """Pick an evidence-backed FG input, then confirm its plan through the normal PlanScreen."""
+        from ..core.ops import fgstatus
+
+        try:
+            from ..core.ops.fginput import build_switch
+        except ImportError:
+            self.post_log("[$error]FG input switching is not available in this build: "
+                          "core.ops.fginput is missing[/]")
+            return
+        try:
+            view = fgstatus.build_status(self.ctx, g)
+            choice = fgstatus.pick_input(self.ctx, g, view)
+        except Exception as e:
+            self.post_log(f"[$error]{e}[/]")
+            return
+        if choice is None:
+            return
+        self.plan_then_run(lambda: build_switch(self.ctx, g, choice),
+                           f"Change FG input for {g.title} to {choice}?")
+
     @work(thread=True, exclusive=True, group="op")
     def fsr4_swap(self, g: Game) -> None:
         """Pick a DLL for the selected game, then show the plan (the slot, ini keys, backups) before swapping."""
         from ..core.ops.fsr4swap import pick, swap_plan
 
+        picked = GpuChoice()  # scoped to this swap, from picker through preview and execution
         try:
-            choice = pick(self.ctx, g)
+            choice = pick(self.ctx, g, gpu_choice=picked)
         except OpError as e:
             self.post_log(f"[$error]{e}[/]")
             return
         if choice is None:
             return
-        self.plan_then_run(lambda: swap_plan(self.ctx, g, choice), f"FSR4 DLL for {g.title}: {choice}?")
+        self.plan_then_run(lambda: swap_plan(self.ctx, g, choice, gpu_choice=picked),
+                           f"FSR4 DLL for {g.title}: {choice}?")
 
     @on(Button.Pressed, "#uninstall")
     def btn_uninstall(self) -> None:
@@ -917,12 +971,13 @@ class XemfgApp(App):
         except Exception as e:
             self.post_log(f"[$warning]manifest refresh failed ({e}); using the local manifest[/]")
         preps, notes = [], []
+        picked = GpuChoice()  # one update operation: reuse the GPU pick across every game's preview
         for e in self.ctx.registry.active():
             g = self.ctx.library().by_key(e.key)
             if g is None:
                 continue
             try:
-                up = plan_update(self.ctx, g)
+                up = plan_update(self.ctx, g, gpu_choice=picked)
             except Exception as ex:
                 self.post_log(f"[$error]{e.title}: {ex}[/]")
                 continue

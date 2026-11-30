@@ -22,6 +22,7 @@ from . import ini as ini_mod
 from .fsutil import sha256_or_none
 from .mods import CYBOMAN as CYBOMAN_RE
 from .gpu import FP8, INT8, INT8_LITE, INT8_RDNA2, Profile
+from .peversion import pe_file_version
 
 UPSCALER = {"dx12": "amd_fidelityfx_upscaler_dx12.dll", "vk": "amd_fidelityfx_upscaler_vk.dll"}
 COMBINED = {"amd_fidelityfx_dx12.dll": "dx12", "amd_fidelityfx_vk.dll": "vk"}  # FSR 3.1 era, all effects in one
@@ -119,20 +120,8 @@ def vtuple(v: str | None) -> tuple[int, ...]:
 
 
 def pe_version(path: Path) -> str | None:
-    """FileVersion from the PE version resource, e.g. 4.1.2.4555."""
-    try:
-        import pefile
-
-        pe = pefile.PE(str(path), fast_load=True)
-        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
-        info = getattr(pe, "VS_FIXEDFILEINFO", None)
-        pe.close()
-        if not info:
-            return None
-        f = info[0]
-        return f"{f.FileVersionMS >> 16}.{f.FileVersionMS & 0xFFFF}.{f.FileVersionLS >> 16}.{f.FileVersionLS & 0xFFFF}"
-    except Exception:
-        return None
+    """FileVersion from the PE version resource, e.g. 4.1.2.4555 (the shared reader)."""
+    return pe_file_version(path)
 
 
 def _scan(path: Path) -> tuple[tuple[str, ...], str | None]:

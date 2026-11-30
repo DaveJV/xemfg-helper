@@ -5,6 +5,9 @@ import enum
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .fginput import (DllVersion, FgEvidence, StreamlineEvidence, StreamlineIntegration,
+                      streamline_integration as _streamline_integration)
+
 
 class Source(str, enum.Enum):
     STEAM = "steam"
@@ -91,6 +94,27 @@ class CompatReport:
     optiscaler_proxy: str | None = None  # proxy file name holding OptiScaler
     optiscaler_version: str | None = None
     cyboman: str | None = None  # variant name or "unknown cyboman"
+    evidence: FgEvidence = field(default_factory=FgEvidence)  # hardware-independent FG/DLSS evidence
+
+    @property
+    def streamline(self) -> StreamlineEvidence:
+        return self.evidence.streamline
+
+    @property
+    def dlss_upscaling(self) -> DllVersion | None:
+        return self.evidence.dlss_upscaling
+
+    @property
+    def dlss_frame_generation(self) -> DllVersion | None:
+        return self.evidence.dlss_framegen_dll
+
+    @property
+    def evidence_conflicts(self) -> list[str]:
+        return list(self.evidence.conflicts)
+
+    @property
+    def streamline_integration(self) -> StreamlineIntegration:
+        return _streamline_integration(self.evidence)
 
     @property
     def installable(self) -> bool:

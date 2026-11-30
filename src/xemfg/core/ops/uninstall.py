@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .. import ini as ini_mod
+from .. import iniownership
 from .. import launchopts as lo
 from ..context import Context
 from ..launchers import faugus_writer, steam_writer
@@ -47,13 +48,25 @@ def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True) -> Pla
         else:
             text = ini_mod.read_text(ip)
             ini = ini_mod.Ini(text)
+            records = [iniownership.OwnedKey(**r) for r in st.ini.spoof_ownership
+                       if set(r) == {"section", "key", "original", "last_write"}]
+            scoped = {(r.section.casefold(), r.key.casefold()) for r in records}
             for sec, kv in st.ini.original.items():
                 for k, v in kv.items():
-                    if v is not None:
+                    if v is not None and (sec.casefold(), k.casefold()) not in scoped:
                         ini.set(sec, k, v)
-            if ini.text() != text:
-                plan.write(ip, ini.text().encode("utf-8", errors="surrogateescape"), note="restore xemfg keys")
-                plan.texts.append(TextChange(INI, ini_mod.unified_diff(text, ini.text(), INI)))
+            if records:
+                result = iniownership.restore_spoof_keys(ini.text(), records)
+                for conflict in result.conflicts:
+                    plan.warnings.append(f"spoof key {conflict}")
+                for label in result.released:
+                    plan.notes.append(f"spoof key {label} released")
+                new_text = result.text
+            else:
+                new_text = ini.text()
+            if new_text != text:
+                plan.write(ip, new_text.encode("utf-8", errors="surrogateescape"), note="restore xemfg keys")
+                plan.texts.append(TextChange(INI, ini_mod.unified_diff(text, new_text, INI)))
     # our state dir (state, backups, journals)
     sd = exe_dir / STATE_DIR
     for p in sorted(sd.rglob("*"), reverse=True) if sd.exists() else []:

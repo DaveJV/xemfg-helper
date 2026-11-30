@@ -9,7 +9,8 @@ What each chip can run follows AMD's FSR SDK 2.4.0 release notes and OptiScaler'
 "Will it work for me?" table of zgauthier2000/fsr4-shader-performance-overrides.
 
 Nothing here guesses: a chip that is not in the table, or a GPU that is not AMD, is reported as
-such and gets no FSR4 choices until the user sets an override.
+such and gets no official FSR4 choices until the user sets an override. The FSR4 picker still
+offers OptiScaler's bundled nightly for those cards.
 """
 from __future__ import annotations
 
@@ -112,6 +113,11 @@ class Gpu:
         return VENDORS.get(self.vendor_id, f"vendor {self.vendor_id:#06x}")
 
     @property
+    def amd(self) -> bool:
+        """The physical card is AMD. Independent of `override`, which is only an FSR4 profile."""
+        return self.vendor_id == 0x1002
+
+    @property
     def pci_id(self) -> str:
         return f"{self.vendor_id:04x}:{self.device_id:04x}"
 
@@ -181,14 +187,27 @@ def detect(sysfs: Path = Path("/sys")) -> list[Gpu]:
 
 
 @dataclass
+class GpuChoice:
+    """The PCI slot chosen during one logical operation (not persisted by itself).
+
+    Preview and rebuild passes for the same operation share one instance. It lives on the operation's
+    Request/plan, so a dry run or cancellation cannot leave a choice behind on a long-lived Context.
+    """
+
+    slot: str = ""
+
+
+@dataclass
 class Selection:
     gpu: Gpu | None
     reason: str  # why this one, or why none
     choices: list[Gpu]
+    stale: bool = False  # the configured slot is gone; never silently replace it
+    ambiguous: bool = False  # several GPUs and none configured; ask
 
     @property
     def needs_choice(self) -> bool:
-        return self.gpu is None and len(self.choices) > 1
+        return self.gpu is None and self.ambiguous
 
 
 def select(gpus: list[Gpu], chosen_slot: str = "", override: str = "") -> Selection:
@@ -201,12 +220,13 @@ def select(gpus: list[Gpu], chosen_slot: str = "", override: str = "") -> Select
     if chosen_slot:
         gpu = next((g for g in gpus if g.slot == chosen_slot), None)
         if gpu is None:
-            return Selection(None, f"the chosen GPU {chosen_slot} is not present any more", gpus)
+            return Selection(None, f"the chosen GPU {chosen_slot} is not present any more", gpus, stale=True)
         reason = "chosen with `xemfg gpu --pick`"
     elif len(gpus) == 1:
         gpu, reason = gpus[0], "the only GPU"
     else:
-        return Selection(None, f"{len(gpus)} GPUs: pick the one games run on (`xemfg gpu --pick`)", gpus)
+        return Selection(None, f"{len(gpus)} GPUs: pick the one games run on (`xemfg gpu --pick`)", gpus,
+                         ambiguous=True)
     if override:
         gpu.override = override
         reason += f"; treated as '{override}' (manual override)"

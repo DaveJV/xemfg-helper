@@ -144,11 +144,14 @@ class Context:
             self._gpus = detect(self.sysfs)
         return self._gpus
 
-    def gpu_selection(self):
-        """The GPU games run on (configured, or the only one), with the user's override applied."""
+    def gpu_selection(self, chosen_slot: str = ""):
+        """The GPU games run on (configured, or the only one), with the user's override applied.
+
+        `chosen_slot` is the operation-local PCI pick from `GpuChoice`; it never outlives the operation.
+        """
         from .gpu import select
 
-        return select(self.gpus(), self.config.gpu, self.config.gpu_override)
+        return select(self.gpus(), chosen_slot or self.config.gpu, self.config.gpu_override)
 
     def compat(self, game: Game) -> CompatReport:
         if game.key not in self._compat:
@@ -181,6 +184,12 @@ class Context:
 
     def save_config(self) -> None:
         self.config.save(self.paths.config_file)
+
+    def persist_gpu_choice(self, slot: str = "") -> None:
+        """Save a slot chosen by a plan that actually ran; dry runs and cancellations never call it."""
+        if slot and self.config.gpu != slot:
+            self.config.gpu = slot
+            self.save_config()
 
     def add_root(self, directory: str | Path) -> bool:
         root = self._root_path(directory)
