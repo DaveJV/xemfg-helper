@@ -10,9 +10,9 @@ With the AppImage, put its full or relative path first, then the arguments. Quot
 
 ```sh
 cd ~/Downloads
-./xemfg-helper-0.3.0-x86_64.AppImage scan
-./xemfg-helper-0.3.0-x86_64.AppImage install ff16 --dry-run
-./xemfg-helper-0.3.0-x86_64.AppImage --help
+./xemfg-helper-0.3.1-x86_64.AppImage scan
+./xemfg-helper-0.3.1-x86_64.AppImage install ff16 --dry-run
+./xemfg-helper-0.3.1-x86_64.AppImage --help
 ```
 
 The AppImage runs directly from its path and bundles Python. Game archive extraction requires `bsdtar` or `7z` on the host.
@@ -288,7 +288,7 @@ xemfg launch-opts --apply-queued
 With the AppImage, run this from the directory containing it:
 
 ```sh
-./xemfg-helper-0.3.0-x86_64.AppImage launch-opts --apply-queued
+./xemfg-helper-0.3.1-x86_64.AppImage launch-opts --apply-queued
 ```
 
 Apply the queue after Steam closes. If the queue is empty and the override is missing, use the replacement line from the install plan if you still have it. Otherwise, use `launch-opts` to look up the required override and merge it into the game's existing Steam launch options. The printed line contains the helper's settings only, so keep existing unrelated arguments and remove any `PROTON_USE_OPTISCALER` assignment.

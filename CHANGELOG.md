@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.1 - 2026-11-30
+
+### Changed
+
+- FSR4 DLL selection is shown only for a compatible AMD render GPU. NVIDIA
+  and Intel installations skip the FSR4 picker and retain automatic DLL
+  handling. Hybrid systems follow the selected render GPU.
+- The Installed tab shows the FSR4 DLL action only when the selected game
+  has compatible choices. Eligibility follows its recorded component
+  releases, and invalid or unavailable manifest entries are handled safely.
+- Simplified AppImage installation and TUI-first documentation, with a
+  dedicated advanced CLI guide. Advanced CLI functionality is unchanged.
+
+### Packaging
+
+- Updated the application and Arch package version to 0.3.1. The AppImage
+  packaging, pinned dependencies, and bundled runtime sources are unchanged.
+
 ## 0.3.0 - 2026-11-30
 
 ### Added

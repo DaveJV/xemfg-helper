@@ -24,8 +24,8 @@ Python and its dependencies are bundled. From your download directory, make it
 executable and launch it:
 
 ```sh
-chmod +x xemfg-helper-0.3.0-x86_64.AppImage
-./xemfg-helper-0.3.0-x86_64.AppImage
+chmod +x xemfg-helper-0.3.1-x86_64.AppImage
+./xemfg-helper-0.3.1-x86_64.AppImage
 ```
 
 XeMFG Helper runs in a terminal. A compatible external AppImage manager may
@@ -43,7 +43,7 @@ AppImage path before the same arguments.
   `sha256sum -c SHA256SUMS`.
 - If you encounter a FUSE error, install FUSE support from your distribution's
   repositories. If FUSE is unavailable in your environment, use
-  `./xemfg-helper-0.3.0-x86_64.AppImage --appimage-extract-and-run` instead.
+  `./xemfg-helper-0.3.1-x86_64.AppImage --appimage-extract-and-run` instead.
 
 ## Other installation methods
 
@@ -61,7 +61,7 @@ makepkg -si
 
 Run `makepkg -si` as your normal user, not as root. The package pulls in the Python dependencies and `libarchive`, which provides `bsdtar`. The `7z` command from 7-Zip or p7zip is an optional fallback extractor.
 
-The package recipe builds the `v0.3.0` release tag. To install a source checkout instead, including an unreleased branch, install `pipx` and `libarchive` and run `pipx install .` from the repository root. Run `pipx ensurepath` and open a new terminal. Use one installation method so your shell finds the intended version.
+The package recipe builds the `v0.3.1` release tag. To install a source checkout instead, including an unreleased branch, install `pipx` and `libarchive` and run `pipx install .` from the repository root. Run `pipx ensurepath` and open a new terminal. Use one installation method so your shell finds the intended version.
 
 ### Debian 12 and 13, Ubuntu 24.04 and newer
 

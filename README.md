@@ -70,8 +70,8 @@ Make it executable and launch it from a terminal:
 
 ```sh
 cd ~/Downloads
-chmod +x xemfg-helper-0.3.0-x86_64.AppImage
-./xemfg-helper-0.3.0-x86_64.AppImage
+chmod +x xemfg-helper-0.3.1-x86_64.AppImage
+./xemfg-helper-0.3.1-x86_64.AppImage
 ```
 
 A compatible external AppImage manager may integrate and launch it if the
