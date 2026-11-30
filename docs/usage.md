@@ -2,174 +2,132 @@
 
 [Back to README](../README.md)
 
-This page covers recurring work after the first install: finding games, previewing changes, installing one game or a batch, managing custom directories, checking status, updating and pinning components, and switching the frame-generation input. [Installation](installation.md) walks through the first setup. [Compatibility](compatibility.md) owns the eligibility rules, and [Configuration](configuration.md) owns GPU, FSR4, and OptiScaler settings.
+Started from a terminal, the AppImage opens XeMFG Helper's terminal interface. Use the Library, Installed, Updates, and Cleanup tabs to find games, plan changes, and maintain installs. The [advanced CLI guide](cli.md) covers options that have no tab or button, including targeted updates, pins, rollback, and repair variants. [Installation](installation.md) covers the first setup, [Compatibility](compatibility.md) owns the game and GPU rules, and [Configuration](configuration.md) owns GPU, FSR4, and OptiScaler settings.
 
-## Use the terminal UI
+## Use the four tabs
 
-```sh
-xemfg
-```
+| Tab | Controls | What it is for |
+| --- | --- | --- |
+| Library | Filter, **Custom Directories**, **Install selected**, **Select all Native FG**, **Dry run** | Find games, register folders, and preview or install |
+| Installed | **Repair**, **Diagnose**, **Status**, **FG input**, **FSR4 DLL**, **Uninstall** | Inspect and maintain one managed game |
+| Updates | **Check again**, **Update all** | Compare components with upstream and update unpinned components |
+| Cleanup | **Doctor**, **Prune**, **GC** | Read health, clean the registry, and reclaim cache space |
 
-Install and maintenance actions use the same core operations as the command line. File-change plans ask for confirmation. **Status** and **Doctor** report what they find.
+In the Library, `Space` selects the highlighted game, `i` runs the same action as **Install selected**, `h` hides incompatible rows, `r` rescans, and `q` quits. The details pane follows the highlighted row. Install and maintenance plans open for review before you apply them. **Status**, **Diagnose**, and **Doctor** report what they find.
 
-- **Library** lists detected games. Use **Custom Directories**, **Select all Native FG**, **Install selected**, or **Dry run**. `Space` selects the highlighted game, `i` installs the selection, `h` hides incompatible games, `r` rescans, and `q` quits.
-- **Installed** offers **Repair**, **Diagnose**, **Status**, **FG input**, **FSR4 DLL**, and **Uninstall** for the highlighted game. [Troubleshooting](troubleshooting.md) covers repair, diagnosis, and removal; [Configuration](configuration.md) covers FSR4 choices.
-- **Updates** checks upstream and offers **Update all**. Pinned components are skipped.
-- **Cleanup** offers **Doctor**, **Prune**, and **GC**. Prune re-points moved games before offering to drop entries whose folders are gone.
+## Library: find games and install
 
-## Choose a game
+### Choose a game
 
-Commands that take a game accept a fuzzy title or short name, a Steam appid, or a path to the executable:
+The Library merges games from Steam, Faugus Launcher, and registered custom directories. Type in the filter box to match a name, tier, source, or install status. Each row shows its source, tier or incompatibility reason, detected frame-generation input, and install status. A game added since the previous scan is marked NEW.
 
-```sh
-xemfg status ff16
-xemfg status 123456
-xemfg status "/home/me/Games/FF16/game.exe"
-```
+Highlight a row to read its details: the tier and its first reason, the detected input, install state, FSR4 DLL, launcher, and any warnings or flags. If there is no launcher entry to edit, the details say to set the launch option yourself.
 
-`ff16` is a short name for Final Fantasy XVI, and `123456` stands for the game's Steam appid. Commands that work on managed installs also require a matching install.
+`Space` marks **Native FG** and **Upscaler only** rows. Attempts to mark other tiers are reported in the log. `h` hides those other tiers except rows already marked as having an install. `r` rescans the Library. `q` quits.
 
-If a query matches several games, XeMFG Helper opens a picker. A layout it cannot resolve gets an executable-choice prompt the first time. For an unusual install, pass the full executable path.
+**Install selected** and **Dry run** use the highlighted game when no row is selected. The advanced CLI also accepts a fuzzy title or short name, a Steam appid, or an executable path when a command needs a game. Those selector forms are in the [advanced CLI guide](cli.md).
 
-## Preview and install one game
+### Add and manage custom directories
 
-```sh
-xemfg install ff16
-xemfg install ff16 --dry-run
-```
+Open **Custom Directories**. Enter a folder that contains one game or a library of games, then choose **Add**. Highlight a registered folder and choose **Remove selected** to stop scanning it. **Close** returns to the Library. The Library rescans after either change.
 
-The install builds a plan before changing the game or its launch options. The plan lists files to add or replace, the proxy name, INI changes, launch-option changes, and backups. `--dry-run` stops after the preview. `--yes` skips confirmation. For scripts, supply an unambiguous game selector and resolve any required choices in advance.
+A root must be a directory the helper can open. Removing a root stops future scans but keeps the game's files and its install record. A game still covered by another custom root, Steam, or Faugus stays in the Library. Steam and Faugus results take precedence over a custom result for the same game. A missing or inaccessible root is skipped during a scan and stays registered until you remove it.
 
-In an interactive terminal, `xemfg install` asks which FSR4 DLL to use unless you pass `--fsr4` or `--yes`. A single-game install in the TUI first offers the frame-generation input when the evidence supports a choice. [Installation](installation.md) shows the first-run sequence.
+Custom roots are stored with the machine settings. Managing them from a script is an advanced task; see the [advanced CLI guide](cli.md) and [Configuration](configuration.md).
 
-Useful options:
+### Preview and install one game
 
-```sh
-xemfg install ff16 --proxy winmm.dll
-xemfg install ff16 --fsr4 cyboman:exact
-xemfg install ff16 --input FSRFG
-xemfg install ff16 --dmfg-target 120
-```
+Select one game and choose **Install selected**, or press `i`. In a single install, the helper offers an executable picker when discovery finds tied candidates. It then offers the frame-generation input when the evidence calls for a choice, followed by the FSR4 DLL picker when choices fit. For a fresh install with a taken proxy name, it asks for a free one when available. The input picker marks the current and recommended choices and labels a manual route with a short reason. The FSR4 picker marks the default and installed choices. Cancelling the input or FSR4 picker stops the install.
 
-`--fsr4` choices and GPU fit are in [Configuration](configuration.md). If another mod owns the default `dxgi.dll`, XeMFG Helper offers a free proxy name, or you can pass `--proxy`; the accepted names are in [Installation](installation.md).
+Missing components may download and verify while the plan is prepared. Review the plan. It lists files to add or replace, the proxy name, INI changes, launch-option changes, backups, and warnings such as a proxy already used by another mod or an unverified component mix. Choose **Install** to apply it or **Cancel** to stop.
 
-## Install every eligible game
+**Dry run** skips component downloads and previews the applicable saved choices and defaults without opening the input, FSR4, or proxy pickers. It leaves game and launcher files alone. The helper can still ask which GPU or executable to use and saves a choice made to resolve an executable tie.
 
-```sh
-xemfg install --all-compatible
-```
+For a game found only in a custom directory, the plan may have no launcher entry to write. It prints the launch line to add in your launcher or script. [Installation](installation.md) covers Steam, Faugus Launcher, and manual launchers.
 
-The batch selects a game only when all of these are true:
+### Install every eligible game
 
-- XeMFG Helper resolved the game's executable.
-- Compatibility classifies the game as Native FG.
-- The game has no managed XeMFG Helper install state yet.
-- No anti-cheat was detected.
-- The executable is not a known 32-bit build.
-- The game is not known to be limited to an unsupported graphics API.
+Choose **Select all Native FG** to add eligible Native FG rows, including rows outside the current filter. It skips rows marked as installed by xemfg or as already having OptiScaler. The button also keeps any games you selected by hand. Then choose **Install selected** or **Dry run**.
 
-Detected anti-cheat stays excluded even with `--allow-anticheat`. Games with only an upscaler input or only DLSS frame generation are not part of this batch. In the TUI, **Select all Native FG** follows the Native FG tier but also skips rows whose status already starts with `xemfg` or `OptiScaler`, so an existing OptiScaler setup is not selected.
+A multi-game install skips the input and FSR4 pickers. For a new install with a taken proxy name, it uses the first free name when one is available. It shows one combined plan and asks once. It reports each game separately, and a failure in one game does not stop the others. Games that cannot be planned are listed as not installable in the review.
 
-The batch shows every plan, asks once for the whole set, then reports each game separately. A failure in one game does not stop the rest. Combine it with `--dry-run` to preview:
+You can also mark multiple games with `Space`, including **Upscaler only** games. The [scripted batch](cli.md#install-every-eligible-game) selects only Native FG games and handles existing OptiScaler setups differently. The anti-cheat override applies only to a single CLI install for offline play. Keep these mods out of games with online anti-cheat.
 
-```sh
-xemfg install --all-compatible --dry-run
-```
+## Installed: check and maintain
 
-## Add and manage custom directories
+The Installed tab lists registered installs with health, set, FSR4 DLL, proxy, and launcher. Highlight a game to see its health, issues, and fixes in the details pane. The buttons act on the highlighted game. If a Steam or Faugus entry is gone, the row can still appear in Installed, but its buttons require the launcher entry. For a moved game, see **Cleanup** > **Prune**.
 
-Add a single game folder or a library folder that contains several games:
+### Check status and health
 
-```sh
-xemfg config add-root ~/Games
-xemfg config list-roots
-xemfg config remove-root ~/Games
-```
+**Status** opens a read-only report of the recorded set, the managed file count, the options, and every finding, with a suggested fix where there is one. **Diagnose** checks the launcher settings and INI. When an `RTXMFG-*.log` exists, it also reports available facts about the builds that ran, plugin API acceptance, session end, and log errors or fault stacks. It lists recent crash dump filenames when found.
 
-In the TUI, open **Library → Custom Directories**, enter a path, and choose **Add**. To remove one, highlight it and choose **Remove selected**. The Library rescans after either change.
+Use **Cleanup** > **Doctor** to see findings for all active installs and the Steam queue. Use **Repair** for the ordinary fix. [Troubleshooting](troubleshooting.md) covers the recovery sequence and the repair variants that are CLI-only.
 
-Removing a root stops XeMFG Helper from scanning that folder. It keeps the game's files and its install record. A game still covered by another custom root, Steam, or Faugus stays in the Library. Missing or inaccessible roots are skipped during a scan and stay registered until you remove them. Steam and Faugus entries take precedence over a custom result for the same game.
+### Repair an install
 
-To refresh discovery, run `xemfg scan` or press `r` in the Library. `xemfg scan` does not change game files or launcher entries, but it does update XeMFG Helper's own library snapshot so later scans can report new and missing games.
+Choose **Repair** to restore managed files, xemfg's INI keys, and recorded launch options. Review the plan and confirm. Ordinary repair keeps the current component versions. It is the first repair to try for a missing file, a changed INI key, or launch-option drift. The interface has no reset-INI or clean-repair buttons; [Troubleshooting](troubleshooting.md#recover-in-order) and the [advanced CLI guide](cli.md) cover them.
 
-## Check status and health
+### Switch the frame-generation input
 
-```sh
-xemfg list
-xemfg list --all
-xemfg status ff16
-xemfg check
-```
+Choose **FG input** on a managed install. The picker puts the default choice first, marks the current and recommended choices, and labels a manual DLSSG route. It then shows the plan. Confirm to write it.
 
-- `list` shows registered installs with health, set, FSR4 DLL, proxy, frame-generation input, and launcher.
-- `list --all` includes entries marked removed.
-- `status` shows versions, per-file hash results, runner, launch options, and health for one game.
-- `check` compares each installed component with the newest upstream versions and reports unverified combinations. It changes nothing.
+The switch needs the managed INI, proxy, and MFG Unlocker plugin. It changes `[FrameGen] FGInput`, the scoped spoof keys it owns, and the recorded state. It does not copy files or change launch options. If the proxy is missing or owned by another mod, resolve that conflict first; an explicit proxy repair is in the [advanced CLI guide](cli.md).
 
-## Update and pin components
+Choices are `FSRFG`, `FSRFG30`, `DLSSG`, and `Upscaler`. A DLSSG choice needs local DLSS frame-generation evidence. The switch refuses DLSSG when compatibility is unsupported, anti-cheat is detected, the executable is 32-bit, the API is known and is neither DirectX 12 nor Vulkan, another mod or a second OptiScaler copy owns the proxy, or the managed files are incomplete. Missing API evidence keeps DLSSG manual with a warning instead of refusing it. There is no anti-cheat override for this switch.
 
-```sh
-xemfg update ff16
-xemfg update --all
-xemfg update ff16 --only nightly,mfgu
-xemfg update ff16 --dry-run
-```
+Other inputs can be chosen even when the evidence points elsewhere. XeMFG Helper proposes DLSSG spoof keys only for a verified component pairing, DirectX 12 or Vulkan evidence, and a resolved AMD or NVIDIA physical GPU. The FSR4 profile override does not change that vendor decision.
 
-`update` moves unpinned components to the newest versions. With no game argument it asks which installed game to use; `--all` covers every install. `--only` limits the update to the named components. `--allow-unverified` accepts a mix that upstream does not document without asking again. Use `--dry-run` to preview.
+A switch is a static choice. Confirm the active input, XeFG output, generated frames, and HUD in the game; [Troubleshooting](troubleshooting.md) covers that check. The full read-only input report, with the live value, recorded value, source, recommendation, and pairing, is in the [advanced CLI guide](cli.md).
 
-Pinning keeps a component at its current version. `update` skips it and `check` stops suggesting a newer one.
+### Change the FSR4 DLL
 
-```sh
-xemfg pin ff16 --component nightly --component mfgu
-xemfg unpin ff16 --component nightly
-xemfg pin --all --component fsr4
-```
+Choose **FSR4 DLL** on a managed game. The picker lists the choices that fit the current GPU, marks the default and installed choices, and shows each trade-off and warning. Review the plan and confirm. The swap does not reinstall the game.
 
-Pinnable names are `nightly`, `optiscaler`, `mfgu`, and `fsr4`. Pinning is metadata only; it changes no game file.
+FSR4 is the upscaling DLL, not XeMFG frame generation. An explicit choice that does not fit fails instead of falling back. A DLL recorded as `keep` is protected; the interface cannot replace it, and the advanced CLI is required for that. [Configuration](configuration.md) explains the choices and fallback, and the [advanced CLI guide](cli.md) has the read-only comparison listing.
 
-To swap the FSR4 upscaling DLL without reinstalling, use `xemfg fsr4 list <game>` and `xemfg fsr4 set <game> <choice>`. [Configuration](configuration.md) explains the choices.
+### Uninstall
 
-## Switch the frame-generation input
+Choose **Uninstall** on the highlighted game, review the plan, and confirm. Uninstall removes the files xemfg added, restores files it replaced from its backups when available, removes an `OptiScaler.ini` it created or restores recorded values in an existing one, removes xemfg state and backups, removes the Wine override and environment changes it added, and marks the registry entry removed. Close Steam and Faugus before uninstalling. [Troubleshooting](troubleshooting.md#remove-xemfg-from-a-game) covers the ownership limits and the Steam queue case.
 
-Inspect the live input and the evidence for one game or every install:
+## Updates: check and update components
 
-```sh
-xemfg fg-input list
-xemfg fg-input list ff16
-```
+The helper checks for updates at startup. **Check again** repeats the comparison and updates the tab count. The report lists each component's installed and newest version, its status, and any unverified combination. It also notes a newer AMD FSR SDK that the official DLL list does not know yet.
 
-The listing is read-only. It reports the live `[FrameGen] FGInput` value, the recorded choice, the recommendation, DLSS frame generation (`DLSSG`) support, and whether the installed component pairing is verified.
+**Update all** refreshes the manifest, falling back to the local copy if the refresh fails. It plans updates for eligible unpinned components and asks once before applying the combined plan, including any warnings about unverified combinations. It skips installs it cannot find in the current Library, which can include a custom game installed by executable path. Add its folder under **Custom Directories** or use the [advanced CLI guide](cli.md) to update that install directly.
 
-Switch one managed game, previewing first:
+The tab has no per-game update, component-only update, pin, unpin, or rollback control. Pinning is metadata only and changes no game file. **Check again** reports a pinned component as pinned instead of suggesting a newer version. The pinnable components are nightly, optiscaler, mfgu, and fsr4. Use the [advanced CLI guide](cli.md) for targeted updates and pins, and [Troubleshooting](troubleshooting.md#roll-back-a-component-or-combination) for rollback. Updates create the install history that rollback uses; pinning does not.
 
-```sh
-xemfg fg-input set ff16 FSRFG --dry-run
-xemfg fg-input set ff16 FSRFG
-```
+## Cleanup: doctor, prune, GC
 
-Choices are `FSRFG`, `FSRFG30`, `DLSSG`, and `Upscaler`. A switch needs a managed install with its INI, OptiScaler proxy, and MFG Unlocker plugin present. Resolve any conflicting proxy before switching. The switch only edits `OptiScaler.ini` and the recorded metadata.
+**Doctor** lists active installs with their health and findings. It also reports queued Steam launch changes. Close Steam, then apply the queue with the [advanced CLI guide](cli.md#launch-options-and-the-steam-queue). The interface has no apply-queue button.
 
-To try DLSS frame generation on a game that ships it, replace `<game>` with that game's selector in `xemfg fg-input set <game> DLSSG --dry-run`. The switch requires an explicit input. It refuses DLSSG when:
+**Prune** looks for installed games whose folder is gone or has moved. Review the list: moved games are re-pointed, and entries whose folders are gone are dropped. Confirm to apply the plan.
 
-- the game has no local DLSS frame-generation evidence;
-- its DLSS frame-generation setup is unsupported;
-- anti-cheat is detected;
-- the executable is 32-bit;
-- the detected graphics API is neither DirectX 12 nor Vulkan;
-- another mod or a second OptiScaler copy owns the proxy;
-- compatibility is otherwise incompatible.
+**GC** removes cache sets, stale downloads, and backups that no install, history entry, pin, or current set needs. Review the plan and confirm. It does not remove the FSR4 DLL store.
 
-There is no switching override for a detected anti-cheat block.
+These actions leave mod files alone. Re-pointing a moved game can also update the game key in its `.xemfg/state.json`.
 
-A missing graphics API does not block an explicit DLSSG choice by itself. It leaves DLSSG manual, with a warning, while a detected unsupported API blocks the switch. [Compatibility](compatibility.md) explains the admission rules.
+## Advanced CLI for the rest
 
-For other inputs, you can switch even if the game evidence points elsewhere. XeMFG Helper proposes DLSSG spoof keys only when it verifies the pairing, finds DirectX 12 or Vulkan evidence, and resolves the physical GPU to AMD or NVIDIA. [Configuration](configuration.md#dlssg-spoof-settings) covers the exact conditions.
+Use the [advanced CLI guide](cli.md) for these tasks:
 
-Runtime behavior is not guaranteed by the switch. Confirm the selected input, XeFG output, generated frames, and HUD in the game; [Troubleshooting](troubleshooting.md) covers that check.
+- targeted update of one game or one component, update to a named version, and unattended acceptance of an unverified component mix;
+- pin, unpin, and rollback;
+- reset INI and clean repair;
+- repair with an explicit proxy name;
+- install with the anti-cheat override;
+- adopt an existing OptiScaler setup;
+- apply queued Steam launch options;
+- reprint launch options on demand for a custom launcher;
+- install by direct executable path;
+- read-only frame-generation input and FSR4 reports;
+- machine settings, explicit adapter selection, and GPU profile override;
+- manifest inspection and scripted, non-interactive operation.
 
 ## Related guides
 
 - [Installation](installation.md): install XeMFG Helper and set up your first game.
+- [Advanced CLI guide](cli.md): command-line workflows, selectors, scripting, pins, rollback, and repair variants.
 - [Compatibility](compatibility.md): game tiers, GPU profiles, anti-cheat, and DLSSG admission.
 - [Configuration](configuration.md): GPU selection, FSR4 DLL choices, and OptiScaler settings.
 - [Troubleshooting](troubleshooting.md): diagnosis, rollback, and removal.

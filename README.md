@@ -17,7 +17,8 @@ Multi Frame Generation active at 3×.*
 The helper looks for Windows games in Steam, Faugus Launcher, and any game
 folders you register. It identifies your GPU and checks the game files for
 features it can use as a frame-generation input. If your system has more than
-one GPU, you can tell it which one runs your games.
+one GPU, XeMFG Helper asks which one runs your games when it needs a
+GPU-specific choice.
 
 Look for a 64-bit DirectX 12 or Vulkan game with an eligible input. The Library
 marks games that ship FSR frame generation as **Native FG** when they pass its
@@ -32,18 +33,24 @@ helper can detect and which inputs it can recommend.
 
 ## Preview and manage installs
 
-Run `xemfg` to open the terminal interface. The Library shows your games,
-their compatibility labels, and which ones already have a setup. Select a
-game and choose **Dry run** to see which files and launcher settings an
-install would change.
+After installation, start XeMFG Helper to open the terminal interface. The
+Library shows your games, their compatibility labels, and which ones already
+have a setup. Select a game and choose **Dry run** to see which files and
+launcher settings an install would change.
 
 ![The xemfg Library listing games, launchers, compatibility labels, and install status](docs/xemfg-tui.png)
 
 During setup, the helper checks download hashes and backs up files it
-replaces. Afterward, you can check the installation, update components, or
-change the frame-generation input. Rollback returns to recorded component
-versions. Uninstall removes managed changes and uses available backups to
-restore files the helper replaced.
+replaces. Afterward, the **Installed** tab offers **Repair** to restore managed
+files and settings, plus **Diagnose**, **Status**, **FG input**, **FSR4 DLL**, and
+**Uninstall**. The **Updates** tab checks upstream and offers **Update all**
+for unpinned components.
+
+Rollback restores recorded component versions, and pinning keeps a component
+at its current version. Both are advanced command-line actions in the
+[advanced command-line guide](docs/cli.md). Uninstall is different: it removes
+managed changes and uses available backups to restore files the helper
+replaced.
 
 ## Get started
 
@@ -55,7 +62,7 @@ is safe to mod.
 
 ### Install the helper
 
-**AppImage (x86_64 Linux)**
+**AppImage (x86_64 Linux, recommended)**
 
 [Download the latest AppImage](https://github.com/DaveJV/xemfg-helper/releases/latest).
 Make it executable and launch it from a terminal:
@@ -66,55 +73,39 @@ chmod +x xemfg-helper-0.3.0-x86_64.AppImage
 ./xemfg-helper-0.3.0-x86_64.AppImage
 ```
 
-You can also use your preferred AppImage manager if it supports terminal
-applications. Python is bundled; only `bsdtar` or `7z` is needed to unpack game
-components. See the [installation guide](docs/installation.md#appimage-x86_64-linux)
-for optional download verification and FUSE troubleshooting.
+A compatible external AppImage manager may integrate and launch it if the
+manager supports terminal applications. Python is bundled. Game archive
+extraction requires `bsdtar` or `7z` on the host. See the
+[installation guide](docs/installation.md#appimage-x86_64-linux) for optional
+download verification and FUSE troubleshooting.
 
-When using the CLI examples below, replace `xemfg` with the AppImage path.
+**Other installation methods**
 
-**Arch Linux and CachyOS**
-
-```sh
-sudo pacman -S --needed git base-devel
-git clone https://github.com/DaveJV/xemfg-helper.git
-cd xemfg-helper/packaging/arch
-makepkg -si
-```
-
-Run `makepkg` as your regular user. The package builds the tagged release.
-The [installation guide](docs/installation.md#arch-linux-and-cachyos) explains
-how to install the source checkout for newer features.
-
-**Debian 12 and 13, Ubuntu 24.04 or newer**
-
-```sh
-sudo apt install pipx git libarchive-tools
-pipx install git+https://github.com/DaveJV/xemfg-helper.git
-pipx ensurepath
-```
-
-Open a new terminal after running `pipx ensurepath`.
+The Arch/CachyOS package and a pipx install are alternatives to the AppImage.
+The [installation guide](docs/installation.md) has their commands and
+requirements.
 
 ### Set up a game
 
 1. For a Steam game, select a Proton compatibility tool in the game's
-   properties and close Steam before installing the mod.
-2. Run `xemfg`, select a **Native FG** game in the Library, and choose
-   **Install selected**. Follow the prompts, review the proposed changes,
-   and confirm.
+   properties and close Steam before installing the mod. Close Faugus Launcher
+   as well if the game is listed there.
+2. Open XeMFG Helper, select a **Native FG** game in the Library, and choose
+   **Install selected**. Follow the prompts, review the proposed changes, and
+   confirm. A single-game install can prompt for the frame-generation input
+   and FSR4 DLL. On a new install, it asks you to choose a free proxy name if
+   another mod holds the default and a free name is available.
 3. Launch the game as usual. In the OptiScaler overlay, check the active input
    and XeFG output, then look for generated frames and check how the HUD behaves.
 
-If Steam was open during setup, close it and run
-`xemfg launch-opts --apply-queued` before relaunching Steam. The
+If Steam was open during setup, any launch-option change is queued. Close
+Steam, then apply the queue with the command in the
+[advanced command-line guide](docs/cli.md#launch-options-and-the-steam-queue).
+The **Cleanup** tab's **Doctor** reports the queue. For a custom launcher, use
+the launch options shown in the install plan or the advanced guide's
+launch-options command. The
 [first-game setup guide](docs/installation.md) covers Faugus Launcher and
-games that need launch options configured by hand.
-
-Prefer the command line? Run `xemfg scan` to list games. For example,
-`xemfg install ff16` shows the install plan for Final Fantasy XVI before asking
-you to confirm. The [usage guide](docs/usage.md#install-every-eligible-game)
-covers batch installation.
+custom launch options in detail.
 
 ## Where to go next
 
@@ -130,6 +121,8 @@ covers batch installation.
   load the mod or you need to repair, roll back, or remove it.
 - [See what the helper changes](docs/how-it-works.md) for details on discovery,
   downloads, game files, and launcher settings.
+- [Advanced CLI](docs/cli.md) for scripts, targeted updates, direct executable
+  paths, rollback, pinning, and queued Steam changes.
 
 ## Credits
 

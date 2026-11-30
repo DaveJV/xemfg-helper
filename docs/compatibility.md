@@ -2,7 +2,7 @@
 
 [XeMFG Helper](../README.md) checks a game folder without starting the game. This page explains what the check can establish, which games it accepts, and which GPU and frame-generation route it recommends. A pass is a static result: it says the files and APIs look usable, not that frame generation will work in a running game. Confirm the result in game, as described in [Troubleshooting](troubleshooting.md).
 
-The commands for changing a GPU profile, frame-generation input, or spoof keys are in [Configuration](configuration.md). The package and first-game steps are in [Installation](installation.md), and the checks behind these results are in [How it works](how-it-works.md).
+The terminal UI exposes these results in the Library and the Installed tab. [Configuration](configuration.md) covers the per-game controls for the frame-generation input and the FSR4 DLL. The command-line forms, including the GPU profile override and the anti-cheat install override, are in the [Advanced CLI guide](cli.md). The package and first-game steps are in [Installation](installation.md), and the checks behind these results are in [How it works](how-it-works.md).
 
 ## Game tiers
 
@@ -12,7 +12,7 @@ XeMFG Helper reads the executable and the files around it, then places the game 
 | --- | --- | --- |
 | Native FG | The game ships FSR frame generation or FSR 3.0 frame interpolation. | Offers `FSRFG` or `FSRFG30`. The automatic choice follows the vendor order below. |
 | Upscaler only | The game ships DLSS, XeSS, or FSR 3.1 upscaling but no FSR frame generation. | Offers `Upscaler`, which can ghost the HUD because there is no HUD-less image. Eligible DLSSG can take priority when its files are also present. |
-| DLSS FG only | The game has DLSS frame generation but no FSR frame generation or usable upscaler. | Can install automatically when DLSSG is admitted below. Otherwise it needs an explicit DLSSG choice and is a higher-risk route, especially on AMD. |
+| DLSS FG only | The game has DLSS frame generation but no FSR frame generation or usable upscaler. | Use a single-game install. The helper can recommend DLSSG when it passes the rules below. A manual DLSSG route needs explicit selection and is higher risk, especially on AMD. |
 | Unknown | The graphics API or the evidence is unclear, and no input was identified. | Needs an explicit `FSRFG`, `FSRFG30`, `DLSSG`, or `Upscaler` choice. |
 | Not compatible | A hard gate failed, or a known API left nothing to hook. | Refused. |
 
@@ -34,15 +34,15 @@ A Vulkan-only game in the Native FG or Upscaler only tier gets a warning that Xe
 
 XeMFG Helper looks for known anti-cheat directories and files by name, including EasyAntiCheat, BattlEye, ACE, XIGNCODE3, nProtect, GameGuard, mhyprot, Vanguard, FACEIT, and PunkBuster. Detection is filename based. It is a safety gate, not a guarantee that every protected game is recognised.
 
-Games with detected anti-cheat are refused. `xemfg install <game> --allow-anticheat` overrides that only when detected anti-cheat is the sole blocker, and only for offline single-player play. Anti-cheat can ban accounts for modified game files, so do not use the override for online play.
+Games with detected anti-cheat are refused by default. The terminal UI has no override button. The [advanced CLI override](cli.md#the-anti-cheat-override) bypasses the anti-cheat gate on a single install. Use it only for offline single-player play when anti-cheat is the sole blocker. Anti-cheat can ban accounts for modified game files.
 
 The override is recorded with the install, and later maintenance on that managed install can reuse it. It does not travel everywhere:
 
-- `xemfg install --all-compatible` does not gain anti-cheat eligibility. The batch selects only Native FG games without a managed install, and it excludes detected anti-cheat, 32-bit executables, and games known to lack a DirectX 12 or Vulkan path.
-- `xemfg fg-input set` has no equivalent flag. A DLSSG switch is refused when anti-cheat is detected, even if the install recorded an override.
-- `xemfg repair` reuses a recorded override but does not add one.
+- **Select all Native FG** and the CLI's automatic batch selection exclude games with detected anti-cheat. Both skip managed XeMFG Helper installs, and the Library button also skips rows marked as already having OptiScaler. Detected anti-cheat, 32-bit executables, and games known to lack a DirectX 12 or Vulkan path never reach the Native FG tier.
+- The frame-generation input switch has no equivalent option. A DLSSG switch is refused when anti-cheat is detected, even if the install recorded an override, and **FG input** offers no override.
+- Ordinary **Installed → Repair** reuses a recorded override but does not add one. A reset or clean repair from the command line does not add one either.
 
-[Installation](installation.md) describes the opt-in, and [Usage](usage.md) covers the input commands.
+[Installation](installation.md) describes the opt-in, and [Usage](usage.md) covers the input controls.
 
 ## How to read static evidence
 
@@ -56,17 +56,17 @@ The report is built from local files: the executable's imports and strings, the 
 | Whether the components match a documented pairing with pinned digests. | Whether the pairing produces working frame generation on this driver and game build. |
 | Which frame-generation input the policy recommends from the evidence and the physical GPU vendor. | Whether the selected input, XeFG output, generated frames, and HUD behave correctly in game. |
 
-Read a pass as a reason to install and test, not as a support guarantee. The Library shows each game's tier, detected input, and install state. The status view adds per-file and health results. The input listing shows the live value, the recorded choice, the recommendation, DLSSG support, and whether the component pairing is verified. Command details are in [Usage](usage.md).
+Read a pass as a reason to install and test, not as a support guarantee. The Library shows each game's tier, detected input, and install state. **Installed → Status** shows the recorded set, options, and health findings, and **FG input** shows the recommendation and why a DLSSG route is manual. A detailed read-only listing with the live value, recorded choice, source, recommendation, DLSSG support, and pairing verification is available from the command line; [Advanced CLI guide](cli.md) covers it.
 
 ## GPU profiles
 
 Two ideas are often confused. The physical GPU vendor comes from the PCI vendor ID and is used for frame-generation policy: AMD, NVIDIA, Intel, or unresolved. The FSR4 profile is XeMFG Helper's classification of what the GPU can run for FSR4 upscaling. The vendor decides the input order and DLSSG eligibility. The profile decides which FSR4 model and DLL choices fit.
 
-AMD chips are identified from the graphics core version the `amdgpu` driver exposes under `/sys/class/drm`; NVIDIA and Intel cards are identified by PCI vendor. An AMD chip that is not in the table, or a card from another vendor, is reported as `other`. When a laptop has more than one GPU, choose the adapter games actually use.
+AMD chips are identified from the graphics core version the `amdgpu` driver exposes under `/sys/class/drm`; NVIDIA and Intel cards are identified by PCI vendor. An AMD chip that is not in the table, or a card from another vendor, is reported as `other`. When a laptop has more than one GPU, choose the adapter games actually use. A single-game install or FSR4 DLL change asks for it when no adapter is recorded, and a plan that runs records that choice, as [Configuration](configuration.md) explains.
 
-The profile can be forced with `xemfg gpu --override <profile>`. That override changes the FSR4 profile only. It does not change the physical vendor used for input order, DLSSG eligibility, or spoof proposals, and it does not turn an NVIDIA card into an AMD card for policy. XeMFG Helper warns when an override disagrees with detection, because DLLs and settings meant for another GPU can crash games or show a black picture.
+The terminal UI has no GPU override control. The profile can be forced only with the command-line `gpu --override` option, which changes the FSR4 profile only; `gpu --clear-override` returns to detection. It does not change the physical vendor used for input order, DLSSG eligibility, or spoof proposals, and it does not turn an NVIDIA card into an AMD card for policy. XeMFG Helper warns when an override disagrees with detection, because DLLs and settings meant for another GPU can crash games or show a black picture. [Advanced CLI guide](cli.md) covers both options.
 
-These are the profile keys that `--override` accepts.
+These are the profile keys that the override accepts.
 
 | Profile | GPU class | FSR4 model | Project support | cyboman family |
 | --- | --- | --- | --- | --- |
@@ -142,12 +142,12 @@ These are the policy outcomes for the remaining cases.
 | Missing API evidence | Manual |
 | A known API other than DirectX 12 or Vulkan | Unsupported |
 
-For a fresh install, use `xemfg install <game> --input DLSSG` to choose a manual route. The install still applies the compatibility gates and requires a supported or manual DLSSG configuration.
+For a fresh install, choose DLSSG if the single-game input picker offers it. DLSS FG only and Unknown rows cannot be marked with `Space`. Show them with `h` if hidden, clear any marked games, then highlight the row and choose **Install selected**. If the picker does not appear and you need an explicit input, use the [advanced CLI guide](cli.md#preview-and-install). The install still applies the compatibility gates. To change a managed install, use **Installed → FG input**.
 
-Switching an existing install with `xemfg fg-input set <game> DLSSG` requires its managed INI, proxy, and MFG Unlocker plugin on disk. It is refused when the game has no local DLSS frame-generation evidence, when the DLSSG support level is absent or unsupported, when anti-cheat is detected, when the executable is 32-bit, when a foreign proxy holds the managed name, when a second OptiScaler proxy is present, or when the compatibility tier is Not compatible. A known API that is neither DirectX 12 nor Vulkan is refused; missing API evidence is not, so that route stays manual and needs an in-game check.
+Switching an existing install to DLSSG requires its managed INI, proxy, and MFG Unlocker plugin on disk. It is refused when the game has no local DLSS frame-generation evidence, when the DLSSG support level is absent or unsupported, when anti-cheat is detected, when the executable is 32-bit, when a foreign proxy holds the managed name, when a second OptiScaler proxy is present, or when the compatibility tier is Not compatible. A known API that is neither DirectX 12 nor Vulkan is refused; missing API evidence is not, so that route stays manual and needs an in-game check.
 
-Spoof keys are proposed for a selected DLSSG route on a verified pairing with DirectX 12 or Vulkan evidence and a resolved AMD or NVIDIA physical GPU. Intel, an unresolved vendor, an unverified pairing, and a non-DLSSG input get no new automatic spoofing. [Configuration](configuration.md) covers the commands and the exact keys.
+Spoof keys are proposed for a selected DLSSG route on a verified pairing with DirectX 12 or Vulkan evidence and a resolved AMD or NVIDIA physical GPU. Intel, an unresolved vendor, an unverified pairing, and a non-DLSSG input get no new automatic spoofing. [Configuration](configuration.md#dlssg-spoof-settings) covers the exact keys and the ownership rules.
 
 ## Confirm the result in game
 
-After installation, run the game and open OptiScaler's menu. Check that the selected input matches the intended route, that the output is XeFG with generated frames active, and that the HUD renders without ghosting. `xemfg diagnose` then reads the latest `RTXMFG-*.log` and `OptiScaler.log` to show what actually loaded. That is observed runtime evidence, separate from the static report. [Troubleshooting](troubleshooting.md) explains how to read the result and what to try next.
+After installation, run the game and open OptiScaler's menu. Check that the selected input matches the intended route, that the output is XeFG with generated frames active, and that the HUD renders without ghosting. Then choose **Installed → Diagnose** to read the latest `RTXMFG-*.log` and `OptiScaler.log` and show what actually loaded. That is observed runtime evidence, separate from the static report. The same diagnosis is available from the command line; see the [Advanced CLI guide](cli.md). [Troubleshooting](troubleshooting.md) explains how to read the result and what to try next.

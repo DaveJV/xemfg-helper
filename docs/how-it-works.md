@@ -1,8 +1,8 @@
 # How it works
 
-XeMFG Helper prepares a Windows game folder and its launcher entry for XeSS Multi Frame Generation under Proton. A game install starts with discovery and a check of the game files. The helper selects components and a frame-generation input, shows the plan, and records the changes after you confirm.
+XeMFG Helper prepares a Windows game folder and its launcher entry for XeSS Multi Frame Generation under Proton. A game install starts with discovery and a check of the game files. The helper selects components and a frame-generation input, shows the plan, and records the changes after you confirm. The terminal UI drives these steps; the same core operations are available from the command line, as described in the [Advanced CLI guide](cli.md).
 
-The eligibility rules are in [Compatibility](compatibility.md), and diagnosis or recovery is in [Troubleshooting](troubleshooting.md). The terminal UI and command-line workflows are in [Usage](usage.md).
+The eligibility rules are in [Compatibility](compatibility.md), and diagnosis or recovery is in [Troubleshooting](troubleshooting.md). The terminal UI and everyday maintenance workflows are in [Usage](usage.md).
 
 ## The operation in order
 
@@ -14,7 +14,7 @@ The eligibility rules are in [Compatibility](compatibility.md), and diagnosis or
 6. The plan lists every file, INI, and launch-option change, with its warnings.
 7. Confirmation executes the plan. A later game launch produces runtime evidence that is separate from the static result.
 
-Discovery and compatibility checks do not change game files or launcher entries. Choosing a component set may download and verify archives into the cache before the preview, but no game file, INI, launcher file, or state file is written until the plan is confirmed. An install dry run skips component downloads and previews the game and launcher changes. If you resolve an executable tie during discovery, the helper can save that choice in its own configuration.
+Discovery and compatibility checks leave game files and launcher entries alone. Preparing the plan may download and verify archives into the cache before you confirm. An install dry run skips component downloads, so its file list and INI preview can be less detailed when the cache is empty. If you resolve an executable tie during install planning, the helper saves that choice in its own configuration, including during a dry run.
 
 ## Discovery and precedence
 
@@ -26,7 +26,7 @@ XeMFG Helper merges three sources:
 
 The sources are merged in that order. Steam and Faugus entries take precedence over a custom result for the same game, and both launcher entries are kept when they point at a shared install. An unregistered custom result is dropped when a launcher already covers its directory or executable. A custom result that belongs to a registered install stays in the Library.
 
-A custom root can be one game folder or a library folder containing several games. Missing or inaccessible roots are reported during a scan and stay registered until they are removed. Removing a root stops future scans but keeps the game's files and its XeMFG Helper install record. [Usage](usage.md) covers adding and removing roots.
+A custom root can be one game folder or a library folder containing several games. Missing or inaccessible roots are reported during a scan and stay registered until they are removed. Removing a root stops future scans but keeps the game's files and its XeMFG Helper install record. [Usage](usage.md) covers adding and removing roots with **Library → Custom Directories**.
 
 ## Finding the executable
 
@@ -34,7 +34,7 @@ For a custom root, the scan looks at the registered folder and up to five levels
 
 Executable ranking prefers an Unreal `*-Shipping.exe` outside the `Engine` folder, then a Unity executable next to `UnityPlayer.dll`, then the largest remaining executable. If two candidates are within 10 percent of each other in size and sit in different folders, the choice is treated as a tie and left unresolved. A launcher entry that points at a launcher or a small stub is resolved to the real game executable where the layout allows it.
 
-An unresolved executable is not guessed. The game can still appear in the Library with a note, but an install needs a real executable. Passing the full executable path is the direct way to settle an unusual layout; [Usage](usage.md) shows the accepted forms.
+An unresolved executable is not guessed. The game can still appear in the Library with a note, but an install needs a real executable. When candidates tie, **Install selected** asks which executable is the game and saves the answer. The terminal UI has no direct control to enter a different executable path for an unusual layout; the command line accepts the full executable path, as the [Advanced CLI guide](cli.md) explains.
 
 ## Static evidence and recommendation
 
@@ -42,9 +42,9 @@ The compatibility pass reads the executable's machine type, imports, and strings
 
 The evidence is split into two parts. The game-local part describes what the folder ships: the game's own FSR frame generation, FSR 3.0 frame interpolation, an upscaler, DLSS frame-generation files, and Streamline plugins. The machine part adds the physical GPU vendor and whether the components to install are a pairing XeMFG Helper can verify. Only then does the policy recommend an input or explain why none is automatic.
 
-DLSSG admission is the most conservative part of the evaluation. It needs a game-local Streamline 2 pair with readable versions, a verified component pairing, and an API on which the route is eligible. A route can pass every file and API check and still need a runtime test. The exact conditions and the manual cases are in [Compatibility](compatibility.md).
+Automatic DLSSG admission needs a game-local Streamline 2 pair with readable versions, a verified component pairing, and an API on which the route is eligible. A route can pass every file and API check and still need a runtime test. The exact conditions and the manual cases are in [Compatibility](compatibility.md).
 
-After the game has run, `xemfg diagnose` reads the latest `RTXMFG-*.log` and `OptiScaler.log` in the game folder. It reports the OptiScaler route and version, the MFG Unlocker build, whether the plugin API was accepted, launch-option faults, and any recorded crash stack. Those log facts are observed runtime evidence, not part of the static report.
+After the game has run, **Installed → Diagnose** reads the latest `RTXMFG-*.log` and `OptiScaler.log` in the game folder. It reports the OptiScaler route and version, the MFG Unlocker build, whether the plugin API was accepted, launch-option faults, and any recorded crash stack. Those log facts are observed runtime evidence, not part of the static report. The command line offers the same diagnosis through the [Advanced CLI guide](cli.md).
 
 ## Components and the FSR4 DLL
 
@@ -89,21 +89,23 @@ Files go next to the game executable:
 
 For a cyboman DLL, the stock AMD file is also placed beside it as `amd_fidelityfx_upscaler_dx12.dll.orig`, as cyboman's README describes. `OptiScaler.ini` is created from the paired nightly's template when it is missing or reset, and edited in place otherwise.
 
-OptiScaler is loaded under one of the names its setup scripts use: `dxgi.dll` by default, then `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll`, or `winhttp.dll`. XeMFG Helper identifies the current holder by content, not by filename alone. If another mod such as ReShade, Special K, an ASI loader, or DXVK holds the name, it is never overwritten. A new install asks for a free name, or takes the first free one in the batch flow. An existing install needs `xemfg repair <game> --proxy <name>`, and a scripted install can pass `--proxy` directly. Finding a second OptiScaler under another name is also a conflict, so only one copy remains active.
+OptiScaler is loaded under one of the names its setup scripts use: `dxgi.dll` by default, then `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll`, or `winhttp.dll`. XeMFG Helper identifies the holder by content. If another mod such as ReShade, Special K, an ASI loader, or DXVK holds the name, the helper leaves it in place. For a fresh install in the TUI, it asks which free name to use, while a multi-game install or a dry run uses the first available one and shows it in the plan. Moving the proxy for an existing install requires [advanced CLI repair](cli.md#repair-and-clean-up). Finding a second OptiScaler under another name can cause planning to stop with a conflict.
 
 ## Launch options
 
 The launch option is a `WINEDLLOVERRIDES` entry for the loader name, for example `WINEDLLOVERRIDES="dxgi=n,b" %command%` on Steam. XeMFG Helper keeps the other launch entries, removes `PROTON_USE_OPTISCALER` because it would replace XeMFG Helper's files with Proton's built-in OptiScaler, and writes the result to Steam or Faugus.
 
-For Faugus, it writes the entry's launch arguments and backs up `games.json`. If Faugus is running, it warns that the launcher may overwrite the file and should be closed before launching the game.
+For Faugus, it writes the entry's launch arguments and backs up `games.json`. If Faugus is running, it warns that the launcher may overwrite the file and should be closed before launching the game. Close Faugus before setup when possible.
 
-For Steam, it writes `localconfig.vdf` with a backup. Steam rewrites that file when it exits, so if Steam is running the change is queued in XeMFG Helper's registry instead. `xemfg doctor` shows the queue, and the queued change is applied after Steam is closed. A game found only in a custom directory may have no launcher entry to edit; in that case XeMFG Helper prints the launch line so it can be added to the launcher or launch script. [Installation](installation.md) covers the exact steps for each launcher.
+For Steam, it writes `localconfig.vdf` with a backup. Steam rewrites that file when it exits, so if Steam is running the change is queued in XeMFG Helper's registry instead. Prefer closing Steam before setup. **Cleanup → Doctor** shows the queue and prints the command that applies it. The terminal UI has no apply-queue button. Close Steam and use the [advanced CLI guide](cli.md#launch-options-and-the-steam-queue) for the command and the AppImage invocation.
+
+A game found only in a custom directory may have no launcher entry to edit. In that case the install plan prints the Steam-form launch line. Use the environment assignments from that line with your usual game command. For the separate assignments, see the [advanced CLI guide](cli.md).
 
 ## Planning, confirmation, and failure handling
 
 The plan lists file copies and deletes, INI diffs, and launch-option changes. Rendering the plan is also the dry-run output. Before writing, the plan checks for conflicting destinations. The frame-generation input switch also binds its preview to the exact INI, state, and registry bytes it read, so a file changed in between rejects that plan instead of overwriting the newer content.
 
-The terminal UI and CLI use the same core operations. A normal install asks for confirmation unless CLI confirmation is skipped with `--yes`. The plan journals file replacements and deletions so it can undo them if execution fails. Some operations write launcher or registry changes in separate callbacks outside that journal. There is no lock against other processes, and the in-memory undo list is lost if the helper crashes.
+The terminal UI and the command line use the same core operations. The terminal UI shows a plan and asks for confirmation before writing. The command line can skip confirmation for scripts. The plan journals file replacements and deletions so it can undo them if execution fails. Some operations write launcher or registry changes in separate callbacks outside that journal. There is no lock against other processes, and the in-memory undo list is lost if the helper crashes.
 
 ## State, backups, and restoration
 
@@ -113,13 +115,13 @@ Replaced files are copied to `.xemfg/backups/<timestamp>/` before the new file i
 
 This recorded ownership is what repair and removal use:
 
-- `xemfg repair` restores managed files, the INI keys it owns, and launch options to the recorded set. `--reset-ini` backs up the INI and starts again from the paired nightly. `--clean` performs a full removal, then a fresh install with the recorded options.
-- `xemfg rollback` restores a previous component version or combination from the game's history. It cannot restore a combination that was never recorded, and it does not restore the game's pre-install files.
-- `xemfg uninstall` removes files XeMFG Helper added, restores files it replaced from their backups, leaves `kept` files alone, restores recorded INI values or removes an INI it created, handles launcher cleanup, and deletes `.xemfg`. See [removal steps](troubleshooting.md#remove-xemfg-from-a-game) for Steam and manual launch options.
+- **Installed → Repair** restores managed files, the INI keys it owns, and launch options to the recorded set. The [advanced CLI guide](cli.md#repair-and-clean-up) covers resetting the INI from the paired nightly and removing and reinstalling with the recorded options.
+- `rollback` restores a previous component version or combination from the game's history. It is command-line only and has no terminal UI control. It cannot restore a combination that was never recorded, and it does not restore the game's pre-install files.
+- **Installed → Uninstall** removes files XeMFG Helper added, restores files it replaced from their backups, leaves `kept` files alone, restores recorded INI values or removes an INI it created, handles launcher cleanup, and deletes `.xemfg`. See [removal steps](troubleshooting.md#remove-xemfg-from-a-game) for Steam and manual launch options.
 - A file changed by another mod or a game update is detected by hash and left in place with a warning. A missing backup leaves the current file rather than guessing.
-- `xemfg gc` removes cache sets, downloads, and backups that no install, history entry, pin, or current set needs.
+- **Cleanup → GC** removes cache sets, downloads, and backups that no install, history entry, pin, or current set needs, after showing its plan.
 
-[Troubleshooting](troubleshooting.md) covers diagnosis, rollback, and removal in detail.
+Pinning with `pin` and `unpin`, targeted updates with `update --only`, and rollback are command-line operations. The **Updates** tab offers **Check again** and **Update all** only; **Update all** moves components that are not pinned, and its text points to the command for pinning. Read-only Doctor, cache cleanup, and registry pruning are available in **Cleanup** without a shell command. [Troubleshooting](troubleshooting.md) covers diagnosis, rollback, and removal in detail.
 
 ## Related guides
 
@@ -128,4 +130,5 @@ This recorded ownership is what repair and removal use:
 - [Configuration](configuration.md)
 - [Troubleshooting](troubleshooting.md)
 - [Compatibility](compatibility.md)
+- [Advanced CLI guide](cli.md)
 - [README](../README.md)

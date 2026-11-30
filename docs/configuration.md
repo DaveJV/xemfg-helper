@@ -2,7 +2,7 @@
 
 [Back to README](../README.md)
 
-XeMFG Helper keeps machine-wide choices in one small configuration file and records per-game choices beside the game. The commands below validate values and keep the recorded state consistent, so prefer them to editing files by hand. [Usage](usage.md) covers the everyday workflows that use these settings, and [Compatibility](compatibility.md) lists the GPU profiles and frame-generation rules referenced here.
+XeMFG Helper keeps machine-wide choices in one small configuration file and records per-game choices beside the game. Use **Installed** to change a game's frame-generation input or FSR4 DLL. Machine-wide defaults and the FSR4 profile override are command-line only; the [Advanced CLI guide](cli.md) covers those commands and the explicit GPU selection. [Usage](usage.md) covers the everyday workflows that use these settings, and [Compatibility](compatibility.md) lists the GPU profiles and frame-generation rules referenced here.
 
 ## Where settings live
 
@@ -12,19 +12,19 @@ XeMFG Helper keeps machine-wide choices in one small configuration file and reco
 | Game | `<game folder>/.xemfg/state.json` | Component versions, recorded options, INI ownership, install history |
 | Game | `<game folder>/OptiScaler.ini` | The settings OptiScaler reads at launch |
 
-`xemfg config show` prints the machine settings. Game state and the INI belong to the managed install; `xemfg repair` restores the parts xemfg owns, and `xemfg uninstall` removes or restores them. [How it works](how-it-works.md) explains the ownership records and backups.
+Game state and the INI belong to the managed install. **Installed → Repair** restores the parts xemfg owns, and **Installed → Uninstall** removes or restores them. [How it works](how-it-works.md) explains the ownership records and backups.
+
+The terminal UI has four tabs: Library, Installed, Updates, and Cleanup. It has no settings tab for the machine-wide defaults or the GPU profile override.
 
 ## Choose the render adapter
 
-XeMFG Helper reads the graphics devices under `/sys/class/drm`. It identifies AMD chips from the graphics core version the `amdgpu` driver exposes, and NVIDIA and Intel cards from the PCI vendor. With one GPU, that device is used automatically. With several, for example a laptop with built-in and discrete graphics, choose the adapter games run on:
+XeMFG Helper reads the graphics devices under `/sys/class/drm`. It identifies AMD chips from the graphics core version the `amdgpu` driver exposes, and NVIDIA and Intel cards from the PCI vendor. With one GPU, that device is used automatically. With several, for example a laptop with built-in and discrete graphics, an install or an FSR4 DLL change asks **Which GPU do your games run on?** when it needs the adapter and uses the answer for that operation.
 
-1. Run `xemfg gpu` to list the detected devices and the current selection.
-2. Run `xemfg gpu --pick` and choose the device games use.
-3. Run `xemfg gpu` again to confirm the profile and its FSR4 support.
+The initial frame-generation input picker uses any adapter already selected. If no adapter is resolved yet, the core operation can ask later and reuse the answer for its GPU-dependent decisions. The same prompt can appear during repair or update when the plan needs it. Applying a plan saves the chosen PCI slot in the machine configuration. A dry run or cancelled plan leaves the saved adapter unchanged. The **FG input** switch on an installed game uses the saved adapter or the only detected GPU. With several GPUs and no saved choice, select the adapter before switching if the route depends on its vendor.
 
-`--pick` records the PCI slot, not the card number, so the choice survives device renumbering. With several GPUs, record a choice before scripting an operation that needs to pick a GPU-specific FSR4 DLL or resolve a vendor-dependent input. If the recorded card is no longer present, xemfg reports the stale selection instead of silently using another adapter; run `xemfg gpu --pick` again.
+The terminal UI has no separate GPU settings control. Choosing the adapter ahead of time, viewing the detected devices, and setting or clearing a profile override are command-line operations in the [Advanced CLI guide](cli.md), using the `gpu --pick`, `gpu --override`, and `gpu --clear-override` options. An explicit choice records the PCI slot, not the card number, so it survives device renumbering. xemfg never silently substitutes another adapter when the recorded card is gone; the advanced GPU command reports the stale selection and lets you choose again. For a scripted operation that needs a GPU-specific FSR4 DLL or a vendor-dependent input, record the adapter first so the command does not stop to ask.
 
-If detection is wrong or the chip is missing from xemfg's table, use `xemfg gpu --override <profile>` with the matching key from the [compatibility matrix](compatibility.md#gpu-profiles). For example, use `xemfg gpu --override rdna3` for an RDNA 3 graphics card that needs an override. Run `xemfg gpu --clear-override` to return to the detected profile.
+If detection is wrong or the chip is missing from xemfg's table, the advanced commands can force a profile with an override and later clear it. Use the matching key from the [compatibility matrix](compatibility.md#gpu-profiles). For example, an RDNA 3 graphics card that needs an override uses the `rdna3` key.
 
 An override changes the FSR4 profile only. It does not change the physical GPU vendor used for frame-generation priority, DLSSG eligibility, or spoof proposals. xemfg warns when an override disagrees with detection, because DLLs and settings meant for another GPU can crash a game or show a black picture.
 
@@ -36,22 +36,13 @@ A GPU can therefore be classified as officially supported while no catalogued of
 
 ## Switch the frame-generation input
 
-The input is stored in OptiScaler's `[FrameGen] FGInput` key. Inspect it without writing anything:
+The input is stored in OptiScaler's `[FrameGen] FGInput` key. Open **Installed**, highlight a game, and choose **FG input**. The picker lists `FSRFG`, `FSRFG30`, `DLSSG`, and `Upscaler` with any recommendation, the current choice, and whether a DLSSG route is manual or unsupported. Choosing an input builds a plan; review it and confirm. A refused switch explains why instead of writing.
 
-```bash
-xemfg fg-input list
-xemfg fg-input list ff16
-```
+A single-game install through **Install selected** may first show the same picker when the evidence supports a choice beyond the tier default. A dry run and a multi-game install do not ask; they use the automatic choice, which the plan shows.
 
-The listing reports the live INI value, the recorded value, where the current choice came from, the recommendation, DLSSG support, and whether the installed component pairing is verified. Switch one managed game with:
+The four supported values are `FSRFG`, `FSRFG30`, `DLSSG`, and `Upscaler`. Matching is case-insensitive, and an unsupported value is rejected before anything is written.
 
-```bash
-xemfg fg-input set ff16 FSRFG
-```
-
-The supported values are `FSRFG`, `FSRFG30`, `DLSSG`, and `Upscaler`. Matching is case-insensitive, and an unsupported value is rejected before anything is written. Use `xemfg install <game> --input <value>` to choose an input during setup.
-
-When xemfg chooses without an explicit request, it applies this precedence, highest first:
+XeMFG Helper chooses the input in this order, highest priority first:
 
 1. The explicit supported request.
 2. The live `FGInput` value when it is one of the four supported tokens.
@@ -62,11 +53,11 @@ A missing key or missing INI file skips the live value. A recorded `DLSSG` stays
 
 During ordinary maintenance, a live value outside the four tokens is preserved exactly and marked unmanaged. xemfg keeps its text and does not apply new spoof keys. A reset INI or clean repair stops unless a supported input is supplied first. A fresh install may replace an unknown pre-existing token, because it is creating the managed settings rather than maintaining them.
 
-`xemfg fg-input set` is deliberately narrow. It requires a managed install, changes only `FGInput`, the scoped spoof keys it owns, state, and registry metadata, and leaves FSR4 keys, unrelated INI keys, files, and launch options alone. It never downloads anything.
+The switch is deliberately narrow. It requires a managed install, changes only `FGInput`, the scoped spoof keys it owns, state, and registry metadata, and leaves FSR4 keys, unrelated INI keys, files, and launch options alone. It never downloads anything.
 
 The automatic recommendation follows the physical GPU vendor and the game's own files, not the FSR4 profile override. [Compatibility](compatibility.md) gives the vendor order and the full DLSSG admission rules. A recommendation is static evidence, not proof that the route works at runtime.
 
-DLSSG has hard gates even when named explicitly. The switch is refused when the game has no local DLSS frame-generation evidence, an unsupported DLSSG configuration, detected anti-cheat, a 32-bit executable, a known graphics API that is neither DirectX 12 nor Vulkan, an incompatible tier, or a conflicting proxy. A missing API signal makes DLSSG manual rather than a hard refusal, and an explicit manual choice can still proceed with a warning. There is no anti-cheat override on `xemfg fg-input set`. Confirm the active input, XeFG output, generated frames, and HUD in the game; [Troubleshooting](troubleshooting.md) covers the check.
+DLSSG has hard gates even when named explicitly. The switch is refused when the game has no local DLSS frame-generation evidence, an unsupported DLSSG configuration, detected anti-cheat, a 32-bit executable, a known graphics API that is neither DirectX 12 nor Vulkan, an incompatible tier, or a conflicting proxy. A missing API signal makes DLSSG manual rather than a hard refusal, and an explicit manual choice can still proceed with a warning. There is no anti-cheat override for **FG input** in the terminal UI or the switch command. An anti-cheat override belongs only to an install and is described in [Compatibility](compatibility.md). Confirm the active input, XeFG output, generated frames, and HUD in the game; [Troubleshooting](troubleshooting.md) covers the check.
 
 ## DLSSG spoof settings
 
@@ -76,7 +67,7 @@ Spoof keys are proposed only for a DLSSG route when all of these are true:
 - the game has DirectX 12 or Vulkan evidence;
 - the physical GPU vendor is a known AMD or NVIDIA adapter.
 
-Nothing is proposed for Intel, an unresolved vendor, an unverified pairing, or a non-DLSSG input.
+Nothing is proposed for Intel, an unresolved vendor, an unverified pairing, or a non-DLSSG input. The terminal UI has no separate spoof control; a proposal follows the selected route and appears in the plan.
 
 | Physical GPU | Proposed keys |
 | --- | --- |
@@ -93,32 +84,17 @@ A fresh FSR frame-generation install can also set `[Spoofing] Dxgi=false` once, 
 
 ## Set Dynamic Multi Frame Generation
 
-Dynamic MFG adjusts generated frames toward a frame-rate target. A new install writes `[XeFG] DynamicMFG=true` where the key is missing and sets `[XeFG] FramerateTargetDMFG` to `171` unless you choose another target. The target is a goal, not a measured performance promise.
+Dynamic MFG adjusts generated frames toward a frame-rate target. A new install writes `[XeFG] DynamicMFG=true` where the key is missing and sets `[XeFG] FramerateTargetDMFG` to `171` unless the machine default was changed. The target is a goal, not a measured performance promise.
 
-Both keys are treated as user preferences. Update and ordinary repair keep existing values and do not reset them. A reset INI rebuilds the file from the paired nightly's template and writes xemfg's defaults again. An explicit `--dmfg-target` still writes the value you name.
+Both keys are treated as user preferences. Update and ordinary repair keep existing values and do not reset them. A reset INI rebuilds the file from the paired nightly's template and writes xemfg's defaults again. An explicit target chosen for an install still writes the value you name.
 
-Set the target for one install, or change the default for new installs:
+The terminal UI has no Dynamic MFG target control. The advanced CLI can set the [per-install target](cli.md#preview-and-install) or the [machine default for new installs](cli.md#gpu-and-machine-settings). For an existing game, you can also edit `[XeFG] FramerateTargetDMFG` in `OptiScaler.ini`.
 
-```bash
-xemfg install ff16 --dmfg-target 120
-xemfg config set dmfg_target 120
-```
-
-The first command records the value for that game. The second changes the machine default; an existing game keeps its recorded value. To turn Dynamic MFG off for a test, set `[XeFG] DynamicMFG=false` in the game's `OptiScaler.ini`. Troubleshooting uses that as one of the single-change crash tests.
+To turn Dynamic MFG off for a test, set `[XeFG] DynamicMFG=false` in the game's `OptiScaler.ini`. The terminal UI has no control for this, so it is a manual file edit. Troubleshooting uses that as one of the single-change crash tests.
 
 ## FSR4 DLL choices
 
-The FSR4 DLL is the file that performs FSR 4 upscaling. xemfg places it in OptiScaler's slot and records which choice was used. Choose it at install time or swap it later without reinstalling:
-
-```bash
-xemfg install ff16 --fsr4 official
-xemfg fsr4 list ff16
-xemfg fsr4 set ff16 cyboman:exact
-xemfg fsr4 set ff16 official:4.1.1.2740
-xemfg fsr4 set --all nightly
-```
-
-`xemfg fsr4 list` is read-only. It shows the choices that fit the selected GPU, which one is the default, which one is installed, and each choice's trade-off. Choices that do not fit are listed separately with the reason. The `--all` form of `xemfg fsr4 set` applies one choice to every install.
+The FSR4 DLL is the file that performs FSR 4 upscaling. xemfg places it in OptiScaler's slot and records which choice was used. A single-game install offers the FSR4 DLL picker after the frame-generation input step; a multi-game install or a dry run skips the picker and shows the recorded choice or machine default and any applicable fallback in the plan. To swap the DLL later without reinstalling, open **Installed**, highlight the game, and choose **FSR4 DLL**. The picker lists the choices that fit the selected GPU, the default, the installed choice, and each trade-off. Review the plan and confirm. The command-line listing is read-only; it also shows choices that do not fit and the reason for each. The command-line set form can apply one choice to every install. [Advanced CLI guide](cli.md) covers both forms.
 
 | Choice | Meaning |
 | --- | --- |
@@ -135,13 +111,9 @@ The implicit default has a fallback. If `official` cannot find a fitting officia
 
 An explicit choice does not fall back. Naming an unavailable `official`, `official:<version>`, or `cyboman:<variant>` fails with the reason instead of quietly choosing another DLL.
 
-A DLL recorded as `keep` is protected. Update and repair never replace it. An explicit swap needs `--replace-kept` on `install` or `fsr4 set`, and the existing file is backed up first.
+A DLL recorded as `keep` is protected. Update and repair never replace it. The terminal UI offers no replacement control for a kept DLL; an explicit swap needs the advanced `--replace-kept` option, and the existing file is backed up first.
 
-Set the default for new installs with:
-
-```bash
-xemfg config set fsr4 official
-```
+The machine-wide default for new installs is `official`. See the [advanced CLI guide](cli.md) to change it. In the interactive FSR4 picker, an available **keep your DLL** choice takes precedence over the newest fitting official DLL. If neither is available, the picker marks the nightly DLL as the default.
 
 The FSR4 keys follow the DLL and the profile. For an official DLL, xemfg writes the support level and model that match the selected profile. A cyboman DLL uses `Fsr4GpuSupport=2` and `Fsr4Model=1`, the INT8 model. `nightly`, `original`, and `keep` set both keys to `auto` and do not impose a model.
 
@@ -166,11 +138,8 @@ xemfg writes the keys the install needs and records their original values so rep
 
 ## Other persistent defaults
 
-```bash
-xemfg config show
-xemfg config set default_proxy winmm.dll
-```
+Custom roots are also stored in the machine configuration. Manage them from **Library → Custom Directories**, where **Add** registers a game folder or a library folder and **Remove selected** stops future scans. [Usage](usage.md) covers the behaviour of roots. The advanced guide lists the equivalent configuration commands.
 
-`default_proxy` is the loader name for new installs. The supported names are `dxgi.dll` (the default), `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll`, and `winhttp.dll`. If another mod already holds that name, xemfg asks for a free one instead of overwriting it. Custom roots are also stored in the machine configuration; manage them with `xemfg config add-root` and the related commands in [Usage](usage.md).
+`default_proxy` is the loader name for new installs. The supported names are `dxgi.dll` (the default), `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll`, and `winhttp.dll`. If another mod already holds that name, the TUI asks for a free one on a single fresh install and selects the first available name in a multi-game or dry-run plan. The machine-wide default is command-line only. The terminal UI has no proxy repair control. See the [advanced CLI guide](cli.md#repair-and-clean-up) to move an existing install to another loader name.
 
-Use `xemfg gpu` for the render adapter. `xemfg config set` does not accept a GPU key.
+The render adapter is not a `config set` key. Use the advanced GPU commands for the adapter and the profile override.
