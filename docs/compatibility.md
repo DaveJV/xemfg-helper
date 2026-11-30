@@ -1,69 +1,74 @@
 # Compatibility
 
-[Back to README](../README.md)
+[XeMFG Helper](../README.md) checks a game folder without starting the game. This page explains what the check can establish, which games it accepts, and which GPU and frame-generation route it recommends. A pass is a static result: it says the files and APIs look usable, not that frame generation will work in a running game. Confirm the result in game, as described in [Troubleshooting](troubleshooting.md).
 
-xemfg checks a game folder without running the game. The result is static evidence: it can show
-which files and APIs are present and which gates pass, not that a particular frame-generation
-input will work at runtime. See [How it works](how-it-works.md) for the checks and the difference
-between static evidence and logs from a real run.
+The commands for changing a GPU profile, frame-generation input, or spoof keys are in [Configuration](configuration.md). The package and first-game steps are in [Installation](installation.md), and the checks behind these results are in [How it works](how-it-works.md).
 
-## What a game needs
+## Game tiers
 
-- A 64-bit Windows executable. OptiScaler needs 64-bit, so a 32-bit game is refused.
-- DirectX 12 or Vulkan. A game whose imports show only D3D11, D3D9 or OpenGL is refused.
-- Something to hook: the game's own FSR frame generation, FSR 3.0 frame interpolation, or a DLSS,
-  XeSS or FSR 3.1 upscaler. A game with only DLSS frame generation is handled separately.
-- No detected anti-cheat, unless you explicitly override that for offline single-player.
+XeMFG Helper reads the executable and the files around it, then places the game in one of five tiers. The hard gates run before the tier, so a game can fail a gate even when its frame-generation files look promising.
 
-If the graphics API cannot be determined and none of those inputs is found, the game is
-**Unknown** and needs an explicit input choice. A game with a known API but no usable input is
-**Not compatible**.
-
-| Tier | Meaning | Install behaviour |
+| Tier | What the folder shows | What happens at install |
 | --- | --- | --- |
-| Native FG | The game ships FSR frame generation or FSR 3.0 frame interpolation. | Installs normally. |
-| Upscaler only | The game ships DLSS, XeSS or FSR 3.1, so frame generation comes from the upscaler inputs. | Installs with a warning that the HUD may ghost because there is no HUD-less image. |
-| DLSS FG only | The game has DLSS frame generation but no FSR frame generation or upscaler. | Installs automatically only when the DLSSG route is eligible below. Otherwise it needs an explicit `--input DLSSG`, which is risky on AMD. |
-| Unknown | The graphics API or the evidence is unclear. | Needs an explicit `--input FSRFG`, `FSRFG30`, `DLSSG` or `Upscaler`. |
-| Not compatible | A hard gate failed, such as 32-bit, another API only, anti-cheat, or nothing to hook. | Refused. |
+| Native FG | The game ships FSR frame generation or FSR 3.0 frame interpolation. | Offers `FSRFG` or `FSRFG30`. The automatic choice follows the vendor order below. |
+| Upscaler only | The game ships DLSS, XeSS, or FSR 3.1 upscaling but no FSR frame generation. | Offers `Upscaler`, which can ghost the HUD because there is no HUD-less image. Eligible DLSSG can take priority when its files are also present. |
+| DLSS FG only | The game has DLSS frame generation but no FSR frame generation or usable upscaler. | Can install automatically when DLSSG is admitted below. Otherwise it needs an explicit DLSSG choice and is a higher-risk route, especially on AMD. |
+| Unknown | The graphics API or the evidence is unclear, and no input was identified. | Needs an explicit `FSRFG`, `FSRFG30`, `DLSSG`, or `Upscaler` choice. |
+| Not compatible | A hard gate failed, or a known API left nothing to hook. | Refused. |
 
-The hard gates run before the frame-generation tier. A 32-bit game and a game whose detected API
-is something other than D3D12 or Vulkan are rejected first. Anti-cheat is checked next, so it wins
-over a game that would otherwise be Native FG.
+A game also needs a 64-bit Windows executable. A Linux-native build without a Windows executable is not a candidate, even when it has a Windows-looking folder layout. Beyond that, the game needs something to hook: its own FSR frame generation, FSR 3.0 frame interpolation, or a DLSS, XeSS, or FSR 3.1 upscaler. A game with only DLSS frame generation is the separate DLSS FG only tier.
+
+## Hard gates
+
+The gates run in this order:
+
+1. A 32-bit executable. OptiScaler needs 64-bit, so the game is refused.
+2. A known graphics API that is neither DirectX 12 nor Vulkan. A game whose imports and strings show only D3D11, D3D9, OpenGL, or another unsupported API is refused.
+3. A detected anti-cheat. This is checked after the first two gates, so anti-cheat wins over a game that would otherwise be Native FG.
+
+Missing API evidence is not the same as a known unsupported API. When the API cannot be determined, the game can be Unknown and need an explicit input choice; it is not rejected by the API gate. Automatic DLSSG admission still refuses to guess in that case, as described below.
+
+A Vulkan-only game in the Native FG or Upscaler only tier gets a warning that XeFG works only with dashdogy's OptiScaler build. That is the build XeMFG Helper installs, so the warning is a compatibility note rather than a second setup path.
 
 ## Anti-cheat detection
 
-xemfg looks for known anti-cheat files and folders by name, including EasyAntiCheat, BattlEye,
-ACE, XIGNCODE3, nProtect, GameGuard, mhyprot, Vanguard, FACEIT and PunkBuster. Detection is
-filename based, so it is a safety gate, not a guarantee that every protected game is recognised.
+XeMFG Helper looks for known anti-cheat directories and files by name, including EasyAntiCheat, BattlEye, ACE, XIGNCODE3, nProtect, GameGuard, mhyprot, Vanguard, FACEIT, and PunkBuster. Detection is filename based. It is a safety gate, not a guarantee that every protected game is recognised.
 
-Games with detected anti-cheat are refused. `xemfg install <game> --allow-anticheat` overrides
-that for offline single-player only, and the choice is recorded for later repairs. Anti-cheat can
-ban accounts, so do not use it for online play. The override does not apply everywhere:
+Games with detected anti-cheat are refused. `xemfg install <game> --allow-anticheat` overrides that only when detected anti-cheat is the sole blocker, and only for offline single-player play. Anti-cheat can ban accounts for modified game files, so do not use the override for online play.
 
-- `xemfg install --all-compatible` selects only uninstalled Native FG games and excludes detected
-  anti-cheat, 32-bit and unsupported-API cases.
-- `xemfg fg-input set <game> DLSSG` still refuses a game with detected anti-cheat, even when an
-  install override was recorded.
-- `xemfg repair` reuses a recorded anti-cheat override, but it does not add one.
+The override is recorded with the install, and later maintenance on that managed install can reuse it. It does not travel everywhere:
 
-## Vulkan games
+- `xemfg install --all-compatible` does not gain anti-cheat eligibility. The batch selects only Native FG games without a managed install, and it excludes detected anti-cheat, 32-bit executables, and games known to lack a DirectX 12 or Vulkan path.
+- `xemfg fg-input set` has no equivalent flag. A DLSSG switch is refused when anti-cheat is detected, even if the install recorded an override.
+- `xemfg repair` reuses a recorded override but does not add one.
 
-A Vulkan-only game that passes the other gates gets a warning that XeFG works only with
-dashdogy's OptiScaler build. That is the build xemfg installs, so the warning is a compatibility
-note, not a second setup path. DLSSG on Vulkan has its own limits below.
+[Installation](installation.md) describes the opt-in, and [Usage](usage.md) covers the input commands.
+
+## How to read static evidence
+
+The report is built from local files: the executable's imports and strings, the DLL names in the game folder, PE version resources, proxy contents, and anti-cheat names. It does not run the game or read a previous runtime log.
+
+| XeMFG Helper can establish | XeMFG Helper cannot establish |
+| --- | --- |
+| Whether the executable is 64-bit and which graphics APIs its imports and strings show. | Whether the game creates a DirectX 12 or Vulkan device in a particular Proton prefix. |
+| Which FSR, DLSS, XeSS, and Streamline files are present, with their readable versions. | Whether those files load, initialise, or match the running game build. |
+| Whether a known anti-cheat file or folder name is present. | Whether every protected game is recognised, or whether anti-cheat will allow modified files. |
+| Whether the components match a documented pairing with pinned digests. | Whether the pairing produces working frame generation on this driver and game build. |
+| Which frame-generation input the policy recommends from the evidence and the physical GPU vendor. | Whether the selected input, XeFG output, generated frames, and HUD behave correctly in game. |
+
+Read a pass as a reason to install and test, not as a support guarantee. The Library shows each game's tier, detected input, and install state. The status view adds per-file and health results. The input listing shows the live value, the recorded choice, the recommendation, DLSSG support, and whether the component pairing is verified. Command details are in [Usage](usage.md).
 
 ## GPU profiles
 
-GPU support and DLL provenance are separate. The profile table says which FSR4 model the hardware
-can run and how that support is enabled. The DLL actually placed in OptiScaler's slot can still be
-AMD's official DLL, the nightly's bundled copy, a cyboman build, the original file or one you keep
-yourself. See [Configuration](configuration.md#fsr4-dll-choices).
+Two ideas are often confused. The physical GPU vendor comes from the PCI vendor ID and is used for frame-generation policy: AMD, NVIDIA, Intel, or unresolved. The FSR4 profile is XeMFG Helper's classification of what the GPU can run for FSR4 upscaling. The vendor decides the input order and DLSSG eligibility. The profile decides which FSR4 model and DLL choices fit.
 
-The GPU is selected with `xemfg gpu --pick`; a profile can be forced with
-`xemfg gpu --override <profile>`. The keys below are the values `--override` accepts.
+AMD chips are identified from the graphics core version the `amdgpu` driver exposes under `/sys/class/drm`; NVIDIA and Intel cards are identified by PCI vendor. An AMD chip that is not in the table, or a card from another vendor, is reported as `other`. When a laptop has more than one GPU, choose the adapter games actually use.
 
-| Profile | GPU class | FSR4 model | Support | cyboman family |
+The profile can be forced with `xemfg gpu --override <profile>`. That override changes the FSR4 profile only. It does not change the physical vendor used for input order, DLSSG eligibility, or spoof proposals, and it does not turn an NVIDIA card into an AMD card for policy. XeMFG Helper warns when an override disagrees with detection, because DLLs and settings meant for another GPU can crash games or show a black picture.
+
+These are the profile keys that `--override` accepts.
+
+| Profile | GPU class | FSR4 model | Project support | cyboman family |
 | --- | --- | --- | --- | --- |
 | `rdna4` | RDNA 4 graphics card (RX 9000) | FP8 | official | not offered |
 | `rdna3` | RDNA 3 graphics card (RX 7000) | INT8 | official | `rx7000` |
@@ -71,69 +76,78 @@ The GPU is selected with `xemfg gpu --pick`; a profile can be forced with
 | `rdna2` | RDNA 2 graphics card (RX 6000) | INT8 RDNA2 | official | `rx6000` |
 | `van-gogh` | RDNA 2 built-in graphics, Van Gogh (Steam Deck, Ryzen Z2 A) | INT8 Lite | official | `igpu-rdna2` |
 | `strix-point` | RDNA 3.5 built-in graphics, Strix Point (Radeon 880M / 890M) | INT8 Lite | official | `igpu-rdna3` |
-| `rdna3-igpu` | RDNA 3 / 3.5 built-in graphics (Radeon 780M, 760M, 860M, ...) | INT8 Lite | OptiScaler-enabled | `igpu-rdna3` |
+| `rdna3-igpu` | RDNA 3 / 3.5 built-in graphics (Radeon 780M, 760M, 860M, and similar) | INT8 Lite | OptiScaler-enabled | `igpu-rdna3` |
 | `rdna2-igpu` | RDNA 2 built-in graphics (Radeon 680M, 660M, 610M) | INT8 Lite | forced | `igpu-rdna2` |
 | `rdna1-lite` | RDNA 1 graphics card, Navi 12 / Navi 14 | INT8 Lite | OptiScaler-enabled | not offered |
 | `rdna1` | RDNA 1 graphics card, Navi 10 (RX 5700 / 5600) | none | none | not offered |
 | `other` | Not an AMD Radeon GPU, or an unknown chip | none | none | not offered |
 
-How to read the support column:
+The support column records XeMFG Helper's project classification, not a vendor certification. Independent confirmation of AMD's official support for every row was outside this documentation. Read the labels this way:
 
-- **Official** means AMD lists the GPU for that FSR4 model. Van Gogh and Strix Point are official
-  Lite models, while Strix Halo is the official INT8 model.
-- **OptiScaler-enabled** means AMD does not list the chip, but OptiScaler enables FSR4 Lite itself.
-  This covers the RDNA 3 / 3.5 built-in profiles and the Navi 12 / Navi 14 RDNA 1 cards.
-- **Forced** means neither AMD nor OptiScaler enables FSR4 on that chip. On the RDNA 2 built-in
-  profile, xemfg would have to set `Fsr4GpuSupport` itself, so treat it as an explicit experiment.
-- **None** means there is no FSR4 model to run. Navi 10 lacks the INT8 instructions FSR4 needs.
-  RDNA 1 cards also have no cyboman builds. RDNA 4 cards are official FP8 only, and cyboman's
-  DLLs are not offered for them.
+- **official** means XeMFG Helper's table treats AMD as listing the chip for that FSR4 model. This covers RDNA 4 with FP8, RDNA 3 and Strix Halo with INT8, RDNA 2 with the INT8 RDNA2 model, and Van Gogh and Strix Point with INT8 Lite.
+- **OptiScaler-enabled** means AMD does not list the chip, but OptiScaler enables FSR4 Lite itself. This covers the RDNA 3 and 3.5 built-in profiles and the Navi 12 / Navi 14 cards.
+- **forced** means neither AMD nor OptiScaler enables FSR4 on that chip. On the RDNA 2 built-in profile, XeMFG Helper would set `Fsr4GpuSupport` itself, so treat it as an explicit experiment.
+- **none** means there is no FSR4 model to run. Navi 10 lacks the INT8 instructions FSR4 needs. RDNA 1 cards and RDNA 4 cards have no cyboman builds. RDNA 4 uses the FP8 model; the nightly's DLL and any applicable original or keep choice remain available.
 
-`other` gets no official or cyboman FSR4 choices until you set an override. The FSR4 picker still
-offers the DLL bundled with the OptiScaler nightly. A non-AMD card without an override is also
-reported as not eligible for an official or cyboman DLL.
+The `other` profile gets no official or cyboman FSR4 choices until an override is set. The FSR4 picker still offers the DLL bundled with the OptiScaler nightly. A non-AMD card without an override is also reported as not eligible for an official or cyboman DLL.
 
-## DLSSG eligibility
+### Model fit, DLL availability, and runtime validation
 
-DLSSG is admitted automatically only when all of these are true:
+These are three separate questions, and a yes to the first two is not a yes to the third.
 
-1. The game has a game-local DLSS frame-generation DLL and a complete Streamline pair:
-   exactly one `sl.interposer.dll` and exactly one `sl.dlss_g.dll`, in the same directory.
-2. Both files have readable FileVersion resources with major 2, and no readable companion
-   `sl.*.dll` in that directory reports a different major. Missing versions, duplicate copies,
-   different directories and contradictory majors make the evidence uncertain or contradictory.
-3. The components being installed are a verified pairing. The nightly, OptiScaler and MFG Unlocker
-   identities and every pinned digest for them, including `MFGUnlocker.dll`, must match xemfg's
-   bundled manifest. A custom mix is not verified.
-4. The API is eligible: D3D12 on AMD or NVIDIA, and Vulkan only on NVIDIA.
+1. **Model fit.** The profile's model, FP8, INT8, INT8 RDNA2, or INT8 Lite, is the FSR4 model XeMFG Helper considers the hardware able to run.
+2. **DLL availability.** Official releases carry different model sets. The newest official release in the tracked table, 4.1.2.4555, carries all four models; older releases carry fewer. The nightly's bundled DLL is always offered. cyboman builds exist only for the GPU families listed above.
+3. **Runtime validation.** A fitting DLL can still crash or show a black picture on a particular driver, game, or Proton version. Only running the game confirms the result.
 
-Mixed API evidence is treated conservatively. If both D3D12 and Vulkan are plausible, automatic
-admission works only when the route is eligible on both. That leaves AMD Vulkan and mixed-API AMD
-cases manual. A missing API also makes DLSSG manual.
-
-These cases stay manual or unsupported:
-
-- Streamline 1 on a Vulkan-only game is unsupported. Streamline 1 on D3D12 is manual.
-- A later Streamline major, an uncertain or contradictory pair, a missing interposer or plugin, or
-  an unverified component pairing is manual.
-- Intel is manual. An unresolved vendor gets no automatic DLSSG, because the recommendation would
-  depend on the adapter.
-
-A manual DLSSG choice can still be selected explicitly with
-`xemfg fg-input set <game> DLSSG` after the hard gates pass. Treat that as something to verify in
-the game, not as a guarantee.
+An explicit `official` or `cyboman` choice that does not fit fails instead of falling back. An implicit default that cannot find a fitting official DLL keeps a DLL already in the slot, when it was pre-existing or marked `keep`, or uses the nightly's DLL. [Configuration](configuration.md) covers the choices, fallback, and replacement rules.
 
 ## Frame-generation input order
 
-The recommendation order follows the physical GPU vendor, not the FSR4 profile override.
+The recommendation follows the physical GPU vendor, not the FSR4 profile override.
 
-| Vendor | Order |
+| Physical vendor | Automatic order |
 | --- | --- |
 | AMD | `FSRFG`, `FSRFG30`, eligible `DLSSG`, `Upscaler` |
 | NVIDIA | eligible `DLSSG`, `FSRFG`, `FSRFG30`, `Upscaler` |
-| Intel | `FSRFG`, `FSRFG30`, `Upscaler`; `DLSSG` is manual only |
-| Unresolved | A recommendation only when AMD, NVIDIA and Intel would all make the same choice. Otherwise pick the render adapter first. |
+| Intel | `FSRFG`, `FSRFG30`, `Upscaler`. `DLSSG` is manual only. |
+| Unresolved | `FSRFG`, `FSRFG30`, or `Upscaler` if all three vendors would choose the same input. If the vendor changes the recommendation, choose the render adapter first. |
 
-An eligible DLSSG route is one that passed the checks above. A manual DLSSG candidate is listed
-after the automatic inputs and is never promoted automatically. On AMD, the game's own FSR frame
-generation keeps priority over DLSSG.
+An eligible DLSSG route is one that passed the admission checks below. A manual DLSSG candidate is listed after the automatic inputs and is never promoted automatically. On AMD, the game's own FSR frame generation keeps priority over DLSSG. On NVIDIA, an eligible DLSSG route is preferred even when the game also ships FSR frame generation. Intel never gets an automatic DLSSG choice, and an unresolved vendor gets no automatic DLSSG at all.
+
+An explicit input can differ from the recommendation, but it is still a static choice. The game confirms whether it works.
+
+## DLSSG admission
+
+DLSSG is the frame-generation input that uses the game's DLSS frame-generation files. It is separate from DLSS upscaling. Automatic admission is deliberately conservative and requires all of the following:
+
+1. Game-local DLSS frame-generation evidence: `nvngx_dlssg.dll` or `sl.dlss_g.dll`.
+2. Exactly one `sl.interposer.dll` and exactly one `sl.dlss_g.dll` in the same directory. Duplicate copies or files in different directories make the pair ambiguous.
+3. Both files have readable FileVersion resources with major 2, and no readable companion `sl.*.dll` in that directory reports a different major. Missing versions, major 0, and contradictory majors make the evidence uncertain or contradictory.
+4. The components to install are a verified pairing. The nightly, dashdogy OptiScaler, and MFG Unlocker identities and every pinned digest for them, including `MFGUnlocker.dll`, must match XeMFG Helper's bundled manifest. A custom mix is not verified.
+5. The API is eligible: DirectX 12 on AMD or NVIDIA, and Vulkan only on NVIDIA. When both DirectX 12 and Vulkan are plausible, automatic admission requires the route to be eligible on both.
+
+These are the policy outcomes for the remaining cases.
+
+| Case | Result |
+| --- | --- |
+| Streamline 2 pair, verified pairing, eligible API | Automatic |
+| Streamline 1 on a Vulkan-only game | Unsupported |
+| Streamline 1 on DirectX 12 | Manual |
+| A later Streamline major | Manual |
+| Missing, duplicate, uncertain, or contradictory Streamline evidence | Manual |
+| Missing or unverified component pairing | Manual |
+| Intel | Manual |
+| Unresolved vendor | No automatic DLSSG |
+| AMD Vulkan, or AMD with both DirectX 12 and Vulkan plausible | Manual |
+| Missing API evidence | Manual |
+| A known API other than DirectX 12 or Vulkan | Unsupported |
+
+For a fresh install, use `xemfg install <game> --input DLSSG` to choose a manual route. The install still applies the compatibility gates and requires a supported or manual DLSSG configuration.
+
+Switching an existing install with `xemfg fg-input set <game> DLSSG` requires its managed INI, proxy, and MFG Unlocker plugin on disk. It is refused when the game has no local DLSS frame-generation evidence, when the DLSSG support level is absent or unsupported, when anti-cheat is detected, when the executable is 32-bit, when a foreign proxy holds the managed name, when a second OptiScaler proxy is present, or when the compatibility tier is Not compatible. A known API that is neither DirectX 12 nor Vulkan is refused; missing API evidence is not, so that route stays manual and needs an in-game check.
+
+Spoof keys are proposed for a selected DLSSG route on a verified pairing with DirectX 12 or Vulkan evidence and a resolved AMD or NVIDIA physical GPU. Intel, an unresolved vendor, an unverified pairing, and a non-DLSSG input get no new automatic spoofing. [Configuration](configuration.md) covers the commands and the exact keys.
+
+## Confirm the result in game
+
+After installation, run the game and open OptiScaler's menu. Check that the selected input matches the intended route, that the output is XeFG with generated frames active, and that the HUD renders without ghosting. `xemfg diagnose` then reads the latest `RTXMFG-*.log` and `OptiScaler.log` to show what actually loaded. That is observed runtime evidence, separate from the static report. [Troubleshooting](troubleshooting.md) explains how to read the result and what to try next.

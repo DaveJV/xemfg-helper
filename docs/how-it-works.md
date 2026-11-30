@@ -1,85 +1,76 @@
 # How it works
 
-[Back to README](../README.md)
+XeMFG Helper prepares a Windows game folder and its launcher entry for XeSS Multi Frame Generation under Proton. A game install starts with discovery and a check of the game files. The helper selects components and a frame-generation input, shows the plan, and records the changes after you confirm.
 
-xemfg finds a game, checks it without running it, chooses a component set, verifies the downloads,
-then plans every file, INI and launcher change before applying it. It does not launch games. For
-the commands themselves, see [Quick start](../README.md#quick-start) and
-[Command line](usage.md).
+The eligibility rules are in [Compatibility](compatibility.md), and diagnosis or recovery is in [Troubleshooting](troubleshooting.md). The terminal UI and command-line workflows are in [Usage](usage.md).
 
-## Discovery and executable selection
+## The operation in order
 
-xemfg merges three sources:
+1. Discovery merges games from Steam, Faugus Launcher, and registered custom directories.
+2. The executable for each game is identified, or left unresolved when the layout is ambiguous.
+3. Static evidence from the game folder produces a compatibility tier and the available frame-generation inputs.
+4. A component pairing and an FSR4 DLL are chosen for the selected GPU profile.
+5. The physical GPU vendor and the pairing determine whether a frame-generation input can be recommended automatically.
+6. The plan lists every file, INI, and launch-option change, with its warnings.
+7. Confirmation executes the plan. A later game launch produces runtime evidence that is separate from the static result.
+
+Discovery and compatibility checks do not change game files or launcher entries. Choosing a component set may download and verify archives into the cache before the preview, but no game file, INI, launcher file, or state file is written until the plan is confirmed. An install dry run skips component downloads and previews the game and launcher changes. If you resolve an executable tie during discovery, the helper can save that choice in its own configuration.
+
+## Discovery and precedence
+
+XeMFG Helper merges three sources:
 
 1. Steam libraries and their app manifests.
 2. Faugus Launcher entries, including games found inside its prefixes.
-3. Custom directories registered with `xemfg config add-root`.
+3. Custom directories registered as roots.
 
-Steam and Faugus entries take precedence over custom results for the same game, and both launcher
-entries are kept when they point at a shared install. An unregistered custom result is dropped
-when a launcher already covers its directory or executable. Missing or inaccessible custom
-directories are reported and stay registered until you remove them.
+The sources are merged in that order. Steam and Faugus entries take precedence over a custom result for the same game, and both launcher entries are kept when they point at a shared install. An unregistered custom result is dropped when a launcher already covers its directory or executable. A custom result that belongs to a registered install stays in the Library.
 
-A custom root scan checks the registered folder and up to five levels below it for installs. Each
-install then gets its own executable search of up to six levels. The search recognises layouts
-such as `bin/x64`, Unreal's `Binaries/Win64` and Unity's `UnityPlayer.dll`, and skips redist,
-engine, tool and backup folders. See [Custom directories](usage.md#custom-directories) for the
-user-facing behaviour.
+A custom root can be one game folder or a library folder containing several games. Missing or inaccessible roots are reported during a scan and stay registered until they are removed. Removing a root stops future scans but keeps the game's files and its XeMFG Helper install record. [Usage](usage.md) covers adding and removing roots.
 
-Executable ranking prefers an Unreal `*-Shipping.exe` outside the `Engine` folder, then a Unity
-executable next to `UnityPlayer.dll`, then the largest remaining executable. If similarly sized
-executables in different folders make the choice a tie, xemfg leaves candidates unresolved and
-asks for the full executable path. A launcher entry that points at a launcher or a small stub is
-resolved to the real game executable where the layout allows it.
+## Finding the executable
 
-## Static evidence, not runtime proof
+For a custom root, the scan looks at the registered folder and up to five levels below it for installs. Each install then gets an executable search of up to six levels. The search recognises common layouts such as `bin/x64`, Unreal's `Binaries/Win64`, and Unity's `UnityPlayer.dll`, and skips redistributable, engine, tool, launcher, and backup folders.
 
-Compatibility is static. xemfg reads the executable's imports and strings, the DLL names in the
-game folder, PE versions, proxy contents and anti-cheat names. It does not prove that a chosen
-input works in the game. The evidence scan is bounded to a maximum depth and file count, and the
-hard gates are described in [Compatibility](compatibility.md).
+Executable ranking prefers an Unreal `*-Shipping.exe` outside the `Engine` folder, then a Unity executable next to `UnityPlayer.dll`, then the largest remaining executable. If two candidates are within 10 percent of each other in size and sit in different folders, the choice is treated as a tie and left unresolved. A launcher entry that points at a launcher or a small stub is resolved to the real game executable where the layout allows it.
 
-DLSSG admission is also static. A route can pass every file and API check and still need a runtime
-test. After you run the game, `xemfg diagnose` reads the latest `RTXMFG-*.log` in the game folder
-and reports what actually loaded: the OptiScaler route and version, the MFG Unlocker build,
-whether the plugin API was accepted, launch-option faults and any recorded crash stack. Those log
-facts are observed runtime evidence; they are separate from the static report.
+An unresolved executable is not guessed. The game can still appear in the Library with a note, but an install needs a real executable. Passing the full executable path is the direct way to settle an unusual layout; [Usage](usage.md) shows the accepted forms.
 
-## Component selection
+## Static evidence and recommendation
 
-The manifest records complete sets: MFG Unlocker, the dashdogy OptiScaler DLL it pairs with, the
-OptiScaler nightly, and the cyboman release. A refresh reads MFG Unlocker's own pairing document,
-so the three main components follow the pairing upstream documents. FSR4 choices come from AMD's
-signed FSR SDK DLLs, the nightly's bundled DLL or the cyboman family for the selected GPU.
+The compatibility pass reads the executable's machine type, imports, and strings; the DLL names in the game folder; PE FileVersion resources; Streamline copies and their directories; proxy contents; and anti-cheat names. The folder walk is bounded to eight levels and 60,000 files. The result is a tier and a set of inputs, not a runtime test. [Compatibility](compatibility.md) explains the gates and tiers.
 
-A fresh install takes the newest known set. Update moves components to the newest versions while
-pinned ones stay. Rollback uses the game's recorded history to restore a previous version or
-combination, not the original game files. A mix that upstream does not document is flagged as an
-unverified combination before it is installed.
+The evidence is split into two parts. The game-local part describes what the folder ships: the game's own FSR frame generation, FSR 3.0 frame interpolation, an upscaler, DLSS frame-generation files, and Streamline plugins. The machine part adds the physical GPU vendor and whether the components to install are a pairing XeMFG Helper can verify. Only then does the policy recommend an input or explain why none is automatic.
 
-## Downloads and SHA-256 provenance
+DLSSG admission is the most conservative part of the evaluation. It needs a game-local Streamline 2 pair with readable versions, a verified component pairing, and an API on which the route is eligible. A route can pass every file and API check and still need a runtime test. The exact conditions and the manual cases are in [Compatibility](compatibility.md).
 
-Downloads are cached under `~/.cache/xemfg/`, by component, tag and hash prefix. A file is used
-only after its hash matches. A mismatch deletes the download and stops the operation, and an
-archive containing a symlink is refused.
+After the game has run, `xemfg diagnose` reads the latest `RTXMFG-*.log` and `OptiScaler.log` in the game folder. It reports the OptiScaler route and version, the MFG Unlocker build, whether the plugin API was accepted, launch-option faults, and any recorded crash stack. Those log facts are observed runtime evidence, not part of the static report.
+
+## Components and the FSR4 DLL
+
+The manifest records complete component sets: MFG Unlocker, the dashdogy OptiScaler DLL it pairs with, the OptiScaler nightly, and a cyboman release. A manifest refresh reads MFG Unlocker's own pairing document, so those components follow the pairing upstream documents rather than a newest-version guess. The cyboman release is tracked separately because its DLLs do not depend on that pairing.
+
+A fresh install takes the newest known set. An update moves unpinned components to the newest versions. A rollback uses the game's recorded history to restore a previous version or combination. A mix that upstream does not document is flagged as an unverified combination that may crash before it is installed.
+
+FSR4 is upscaling, not XeMFG frame generation. The FSR4 DLL goes into OptiScaler's FSR4 slot and supplies the upscaler model for the selected GPU profile. It does not decide which frame-generation input is used. The choices are an official AMD DLL, a specific official version, the nightly's bundled DLL, the file that was in the slot before XeMFG Helper, a DLL you keep yourself, or a cyboman build for the GPU family. The implicit default takes the newest official DLL that fits the profile. If none fits, it keeps a pre-existing or kept slot DLL, or uses the nightly's DLL; an explicit choice that does not fit fails instead. [Configuration](configuration.md) covers the choices and fallback.
+
+The same manifest is the trust anchor for DLSSG pairing checks. The nightly, dashdogy OptiScaler, and MFG Unlocker identities and every pinned digest, including `MFGUnlocker.dll`, must match the bundled manifest. A user manifest can add versions, but it cannot make a custom mix count as verified.
+
+## Downloads and hash provenance
+
+Downloads are cached under `~/.cache/xemfg/` by default, by component, tag, and hash prefix. A file is used only after its SHA-256 matches the recorded value. A mismatch deletes the download and stops the operation, and an archive containing a symlink is refused.
 
 | Component | Where the digest comes from |
 | --- | --- |
 | MFG Unlocker | The release's `SHA256SUMS.txt`, including the `MFGUnlocker.dll` inside the zip. |
 | cyboman | The release's `SHA256SUMS`, with archive hashes and per-variant DLL hashes. |
-| dashdogy OptiScaler.dll | The published GitHub asset digest when there is one. |
-| OptiScaler nightly | The published GitHub asset digest when there is one. |
-| Official AMD FSR4 DLLs | Downloaded from the FidelityFX SDK tag, checked against the git blob hash GitHub lists, then recorded by SHA-256. |
+| dashdogy OptiScaler.dll | The published GitHub asset digest when there is one; otherwise the hash of the first download, recorded in the manifest. |
+| OptiScaler nightly | The published GitHub asset digest when there is one; otherwise the hash of the first download, recorded in the manifest. |
+| Official AMD FSR4 DLLs | The file at a FidelityFX SDK release commit, checked against the git blob hash GitHub lists, then recorded by SHA-256 with its version and FSR4 models. |
 
-The dashdogy DLL and the nightly are the first-download trust cases. When a release publishes no
-digest, xemfg downloads the asset and hashes it once, records that hash in the manifest, and
-requires later downloads to match it. The manifest shipped with xemfg is also the trust anchor for
-DLSSG pairing checks, where component identities and every digest, including `MFGUnlocker.dll`,
-must match.
+The dashdogy DLL and the nightly are the first-download trust cases. When a release publishes no digest, XeMFG Helper downloads the asset, hashes it once, records that hash in the manifest, and requires later downloads to match it.
 
-Files already verified in an older xemfg or xemfg-linux.sh cache, or kept in the FSR4 DLL store,
-are reused only when their hash matches. This lets rollback and a repeated install work without a
-new download.
+Files already verified in an older XeMFG Helper or `xemfg-linux.sh` cache, or kept in the FSR4 DLL store, are reused only when their hash matches. This lets rollback and a repeated install work without a new download.
 
 ## Placement and proxy conflicts
 
@@ -87,76 +78,54 @@ Files go next to the game executable:
 
 ```text
 <game exe folder>/
-  dxgi.dll                                  loader, or another proxy name
+  dxgi.dll                                  OptiScaler loader, or another supported name
   OptiScaler.ini
   OptiScaler/
     ...                                     files from the paired nightly
     plugins/MFGUnlocker.asi
-    amd_fidelityfx_upscaler_dx12.dll        FSR4 slot, or the Vulkan slot
+    amd_fidelityfx_upscaler_dx12.dll        FSR4 slot
+    amd_fidelityfx_upscaler_vk.dll          FSR4 Vulkan slot, when the official release has one
 ```
 
-For a cyboman DLL, the stock AMD file is also placed beside it as
-`amd_fidelityfx_upscaler_dx12.dll.orig`, as cyboman's README describes. The INI is created from the
-paired nightly's template when it is missing or reset, and edited in place otherwise.
+For a cyboman DLL, the stock AMD file is also placed beside it as `amd_fidelityfx_upscaler_dx12.dll.orig`, as cyboman's README describes. `OptiScaler.ini` is created from the paired nightly's template when it is missing or reset, and edited in place otherwise.
 
-OptiScaler is loaded under one of the names its setup scripts use: `dxgi.dll` by default, then
-`winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll` or `winhttp.dll`. xemfg
-identifies the current holder by content, not by filename alone. If another mod such as ReShade,
-Special K, an ASI loader or DXVK holds the name, xemfg never overwrites it. A new install asks for
-a free name, or takes the first free one in a non-interactive run; an existing install needs
-`xemfg repair <game> --proxy <name>`. Finding a second OptiScaler under another name is also a
-conflict, so only one copy remains active.
+OptiScaler is loaded under one of the names its setup scripts use: `dxgi.dll` by default, then `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll`, or `winhttp.dll`. XeMFG Helper identifies the current holder by content, not by filename alone. If another mod such as ReShade, Special K, an ASI loader, or DXVK holds the name, it is never overwritten. A new install asks for a free name, or takes the first free one in the batch flow. An existing install needs `xemfg repair <game> --proxy <name>`, and a scripted install can pass `--proxy` directly. Finding a second OptiScaler under another name is also a conflict, so only one copy remains active.
 
-The launch option is a `WINEDLLOVERRIDES` entry for that loader name, for example
-`WINEDLLOVERRIDES="dxgi=n,b" %command%` on Steam. xemfg keeps the other launch entries, removes
-`PROTON_USE_OPTISCALER` because it would replace xemfg's files with Proton's built-in OptiScaler,
-and writes the result to Steam or Faugus. A game with no launcher entry gets the line printed so
-you can add it yourself.
+## Launch options
 
-## Launcher writes and queueing
+The launch option is a `WINEDLLOVERRIDES` entry for the loader name, for example `WINEDLLOVERRIDES="dxgi=n,b" %command%` on Steam. XeMFG Helper keeps the other launch entries, removes `PROTON_USE_OPTISCALER` because it would replace XeMFG Helper's files with Proton's built-in OptiScaler, and writes the result to Steam or Faugus.
 
-For Faugus, xemfg writes the entry's launch arguments and backs up `games.json`. If Faugus is
-running, it warns that the launcher may overwrite the file and should be closed before launching
-the game.
+For Faugus, it writes the entry's launch arguments and backs up `games.json`. If Faugus is running, it warns that the launcher may overwrite the file and should be closed before launching the game.
 
-For Steam, xemfg writes `localconfig.vdf` with a backup. Steam rewrites that file when it exits,
-so if Steam is running the change is queued in xemfg's registry instead. `xemfg doctor` shows the
-queue, and after closing Steam you apply it with:
+For Steam, it writes `localconfig.vdf` with a backup. Steam rewrites that file when it exits, so if Steam is running the change is queued in XeMFG Helper's registry instead. `xemfg doctor` shows the queue, and the queued change is applied after Steam is closed. A game found only in a custom directory may have no launcher entry to edit; in that case XeMFG Helper prints the launch line so it can be added to the launcher or launch script. [Installation](installation.md) covers the exact steps for each launcher.
 
-```bash
-xemfg launch-opts --apply-queued
-```
+## Planning, confirmation, and failure handling
 
-Uninstall queues a Steam launch-option change the same way. `xemfg launch-opts <game>` prints the
-Faugus form and the Steam `%command%` form without writing anything.
+The plan lists file copies and deletes, INI diffs, and launch-option changes. Rendering the plan is also the dry-run output. Before writing, the plan checks for conflicting destinations. The frame-generation input switch also binds its preview to the exact INI, state, and registry bytes it read, so a file changed in between rejects that plan instead of overwriting the newer content.
 
-## State, ownership and backups
+The terminal UI and CLI use the same core operations. A normal install asks for confirmation unless CLI confirmation is skipped with `--yes`. The plan journals file replacements and deletions so it can undo them if execution fails. Some operations write launcher or registry changes in separate callbacks outside that journal. There is no lock against other processes, and the in-memory undo list is lost if the helper crashes.
 
-Each game gets `.xemfg/state.json` next to its executable. It records the selected set, options,
-component versions, the GPU the FSR4 choice was made for, launch state and history. Every managed
-file is recorded as `added`, `replaced` or `kept`, with the installed SHA-256, the component and,
-for a replacement, the backup path. The first schema 2 write also keeps the old file as
-`state.v1.json`.
+## State, backups, and restoration
 
-Replaced files are copied to `.xemfg/backups/<timestamp>/` before the new file is written. The INI
-and launcher files get their own backups. The global registry at
-`~/.local/share/xemfg/registry.json` by default tracks installed games, previous sets and the
-Steam queue.
+Each game gets `.xemfg/state.json` next to its executable. It records the selected set, options, component versions, the GPU the FSR4 choice was made for, launch state, and history. Every managed file is recorded as `added`, `replaced`, or `kept`, with the installed SHA-256, the component, and, for a replacement, the backup path. The first schema 2 write also keeps the old file as `state.v1.json`.
+
+Replaced files are copied to `.xemfg/backups/<timestamp>/` before the new file is written. The INI is backed up with the game state, and Steam and Faugus configuration files are backed up in XeMFG Helper's data directory. The global registry at `~/.local/share/xemfg/registry.json` by default tracks installed games, previous sets, and the Steam queue.
 
 This recorded ownership is what repair and removal use:
 
-- `xemfg repair` restores managed files, xemfg-owned INI keys and launch options to the recorded
-  set. `--reset-ini` backs up the INI and starts again from the paired nightly. `--clean` performs
-  a full removal, then a fresh install with the recorded options.
-- `xemfg rollback` restores a previous component version or combination from the game's history.
-  It cannot restore a combination that was never recorded.
-- `xemfg uninstall` removes files xemfg added, restores files it replaced from their backups,
-  leaves `kept` files alone, restores its INI keys or removes an INI it created, removes its launch
-  option, and deletes `.xemfg`.
-- A file changed by another mod or a game update is detected by hash and left in place with a
-  warning. A missing backup leaves the current file rather than guessing.
-- `xemfg gc` removes cache sets, downloads and backups that no install, history entry, pin or
-  current set needs.
+- `xemfg repair` restores managed files, the INI keys it owns, and launch options to the recorded set. `--reset-ini` backs up the INI and starts again from the paired nightly. `--clean` performs a full removal, then a fresh install with the recorded options.
+- `xemfg rollback` restores a previous component version or combination from the game's history. It cannot restore a combination that was never recorded, and it does not restore the game's pre-install files.
+- `xemfg uninstall` removes files XeMFG Helper added, restores files it replaced from their backups, leaves `kept` files alone, restores recorded INI values or removes an INI it created, handles launcher cleanup, and deletes `.xemfg`. See [removal steps](troubleshooting.md#remove-xemfg-from-a-game) for Steam and manual launch options.
+- A file changed by another mod or a game update is detected by hash and left in place with a warning. A missing backup leaves the current file rather than guessing.
+- `xemfg gc` removes cache sets, downloads, and backups that no install, history entry, pin, or current set needs.
 
-See [Configuration](configuration.md) for GPU, FSR4 and frame-generation settings, and
-[Compatibility](compatibility.md) for the tiers and DLSSG rules.
+[Troubleshooting](troubleshooting.md) covers diagnosis, rollback, and removal in detail.
+
+## Related guides
+
+- [Installation](installation.md)
+- [Usage](usage.md)
+- [Configuration](configuration.md)
+- [Troubleshooting](troubleshooting.md)
+- [Compatibility](compatibility.md)
+- [README](../README.md)

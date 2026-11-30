@@ -1,21 +1,21 @@
-# Installation
+# Install the helper and set up your first game
 
 [Back to README](../README.md)
 
-This page covers dependencies, installing xemfg, and setting up the first game. For day-to-day commands, see [Usage](usage.md). For GPU and input settings, see [Configuration](configuration.md).
+This walkthrough installs XeMFG Helper, sets up one game under Proton, and confirms the result in game. It assumes a 64-bit game with a supported frame-generation input. [Compatibility](compatibility.md) explains the game and GPU checks, and [Usage](usage.md) covers later maintenance.
 
-## Requirements
+## What you need
 
-- Python 3.11 or newer.
-- The Python packages typer, textual, rich, pefile, rapidfuzz, httpx and tomli-w. The package manager or pipx installs these.
-- `bsdtar` (libarchive) or 7-Zip, to unpack downloaded release archives.
-- A 64-bit DirectX 12 or Vulkan game with FSR frame generation or a supported upscaler. [Compatibility](compatibility.md) explains the game and GPU checks.
+- Python 3.11 or newer. The package manager or pipx installs the Python packages XeMFG Helper uses.
+- `bsdtar` from libarchive, or 7-Zip. XeMFG Helper uses one of them to unpack release archives.
+- A 64-bit DirectX 12 or Vulkan game with FSR frame generation or a supported upscaler.
+- A signed-in GitHub CLI (`gh`) is optional. XeMFG Helper uses its token for authenticated GitHub API requests, which have a higher rate limit.
 
-Optional:
+XeMFG is the frame-generation feature that MFG Unlocker unlocks. The FSR4 DLL is the separate file that performs FSR 4 upscaling; XeMFG Helper places it in OptiScaler's folder. The setup below covers both.
 
-- GitHub CLI (`gh`), signed in. xemfg uses its token for authenticated GitHub API requests, which avoids the anonymous rate limit. Sign in before the first download.
+## Install XeMFG Helper
 
-## Arch and CachyOS
+### Arch Linux and CachyOS
 
 ```sh
 sudo pacman -S --needed git base-devel
@@ -24,9 +24,11 @@ cd xemfg-helper/packaging/arch
 makepkg -si
 ```
 
-Run `makepkg -si` as your normal user, not root. The package installs xemfg's Python dependencies. 7-Zip is available as an optional fallback extractor.
+Run `makepkg -si` as your normal user, not as root. The package pulls in the Python dependencies and `libarchive`, which provides `bsdtar`. 7-Zip is an optional fallback extractor.
 
-## Debian 12 and 13, Ubuntu 24.04 and newer
+The package recipe builds the `v0.2.1` release. This guide also covers newer source features such as custom directories and frame-generation input switching. To use those features from this checkout, install `pipx` and `libarchive` and run `pipx install .` from the repository root. Run `pipx ensurepath` and open a new terminal. Use one installation method so your shell finds the intended version.
+
+### Debian 12 and 13, Ubuntu 24.04 and newer
 
 ```sh
 sudo apt install pipx git libarchive-tools
@@ -34,83 +36,95 @@ pipx install git+https://github.com/DaveJV/xemfg-helper.git
 pipx ensurepath
 ```
 
-Open a new terminal afterwards so the updated PATH includes the pipx binary directory. Ubuntu 22.04 and Debian 11 are too old because they ship Python 3.10 and 3.9.
+Open a new terminal after `pipx ensurepath` so the shell finds `xemfg`. Ubuntu 22.04 and Debian 11 ship Python 3.10 and 3.9, which are too old.
 
-Anonymous GitHub API requests still work, but they are rate limited. Signing in to GitHub CLI raises that limit.
+## Before you change a game
 
-## First run in the TUI
+XeMFG Helper adds OptiScaler, MFG Unlocker, and FSR4 files to the game folder and changes OptiScaler settings. Anti-cheat software can treat those changes as cheating and ban accounts. XeMFG Helper refuses a game when it detects known anti-cheat files or folders, but detection is filename based and cannot recognise every protected game. Check the game's own rules before you install, and do not use these changes in online modes.
+
+For an offline single-player game where detected anti-cheat is the only reason the install is refused, `xemfg install <game> --allow-anticheat` overrides that gate. Use it only in that case. The choice is saved with the install, so later maintenance on that managed game can honor it. It does not make the game eligible for `xemfg install --all-compatible`, and it does not override the DLSS frame generation (DLSSG) anti-cheat block in `xemfg fg-input set`. [Compatibility](compatibility.md) explains the gates.
+
+## Set up your first game in the terminal UI
+
+Start the terminal UI:
 
 ```sh
 xemfg
 ```
 
-The terminal UI opens on the Library tab.
+The Library tab lists the games XeMFG Helper found in Steam, Faugus Launcher, and your custom directories. Each row shows a compatibility tier, a detected frame-generation input, and install status.
 
-1. Review the detected Steam and Faugus games and their compatibility tiers.
-2. Select a game and choose **Install selected**. A single-game install asks for the frame-generation input when the evidence offers a choice, then for the FSR4 DLL.
-3. Review the preview, which lists files, the proxy name and launch-option changes, and confirm.
+1. Select the game. `Space` marks it for install. If the game is not listed, add its folder under **Custom Directories**, or use the command line in the next section.
+2. Choose **Install selected**. For one game, XeMFG Helper first offers the frame-generation input when the evidence calls for a choice, then the FSR4 DLL picker. It downloads and verifies any missing components while it prepares the plan.
+3. Review the plan. It lists the files to add or replace, the proxy name, INI changes, launch-option changes, and backups. A warning appears if another mod owns the proxy name or a component mix is unverified.
+4. Choose **Install**. XeMFG Helper writes the files and records the install.
 
-Use **Select all Native FG** for the batch flow, or **Dry run** to preview without writing. Batch selection follows the Native FG rules described in [Usage](usage.md#install-every-eligible-game).
+**Dry run** builds a plan without writing. **Select all Native FG** selects eligible games for a batch; [Usage](usage.md) explains batch eligibility and the command-line equivalent.
 
-## First run on the command line
+## Set up the same game from the command line
 
 ```sh
 xemfg scan
 xemfg install ff16
 ```
 
-`xemfg scan` is read-only and shows each game's tier, detected input and current install state. `xemfg install` builds a plan first. When run in a terminal without `--fsr4` or `--yes`, it asks which FSR4 DLL to use.
+`xemfg scan` prints each game's tier, detected frame-generation input, and install status. It leaves game files and launcher entries alone. [Usage](usage.md) covers rescanning and the library snapshot.
 
-To preview without writing:
+`xemfg install ff16` builds a plan and asks for confirmation. In an interactive terminal without `--fsr4` or `--yes`, it also asks which FSR4 DLL to use. For a fresh setup with no existing input, the CLI uses the automatic recommendation when available. Pass `--input` to choose explicitly. Add `--dry-run` to stop after the preview:
 
 ```sh
 xemfg install ff16 --dry-run
 ```
 
-If another mod already uses `dxgi.dll`, xemfg asks for another proxy name. You can choose one directly with `--proxy`. The accepted names are `dxgi.dll`, `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll` and `winhttp.dll`.
+`ff16` is a short name for Final Fantasy XVI. Commands that take a game accept a fuzzy title or short name, a Steam appid, or a path to the executable; [Usage](usage.md) explains the selectors.
 
-## Launch options
+If another mod already uses `dxgi.dll`, XeMFG Helper asks for another proxy name. Pass one with `--proxy`. The accepted names are `dxgi.dll`, `winmm.dll`, `version.dll`, `dbghelp.dll`, `d3d12.dll`, `wininet.dll`, and `winhttp.dll`.
 
-xemfg adds a Wine DLL override so Proton loads OptiScaler, and leaves your other launch options in place. For Steam games, select a Proton compatibility tool in the game's properties first.
+## Finish the launcher setup
+
+For a Steam game, choose a Proton compatibility tool in the game's properties before the first launch. XeMFG Helper writes a Wine DLL override that makes Proton load OptiScaler, and it keeps your other launch options.
 
 ### Steam
 
-Close Steam before installing when possible. With Steam closed, xemfg writes the game's launch options directly.
+Close Steam before installing when possible. With Steam closed, XeMFG Helper writes the launch options directly to Steam's user configuration, with a backup.
 
-If Steam is running, xemfg queues the change and tells you. Steam rewrites its user configuration on exit, so apply the queue only after closing it:
+If Steam is running, XeMFG Helper queues the change and says so, because Steam rewrites its user configuration on exit. Close Steam, then apply the queue:
 
 ```sh
 xemfg launch-opts --apply-queued
 ```
 
-`xemfg doctor` also reports queued Steam launch options.
+`xemfg doctor` also reports a queued change.
 
 ### Faugus Launcher
 
-xemfg writes the launch arguments to the Faugus entry. Close Faugus before launching the game so it reads the updated entry.
+Close Faugus Launcher before installing. XeMFG Helper writes the launch arguments to the game's Faugus entry and backs up `games.json`. An open launcher may overwrite that file. Reopen Faugus after setup so it reads the updated entry.
 
-### Custom directories and non-Steam entries
+### Games with no launcher entry
 
-A game found only in a custom directory may have no launcher entry for xemfg to edit. Show the launch options and add them in your launcher or launch script:
+A game found only in a custom directory may have no Steam or Faugus entry to edit. XeMFG Helper prints the launch options instead of writing them. Add the printed line in your launcher or launch script:
 
 ```sh
 xemfg launch-opts '<game>'
 ```
 
-The output includes the individual Faugus lines and the Steam `%command%` form. See [Usage](usage.md#custom-directories) for adding and removing roots.
+The output includes the individual Faugus lines and the Steam `%command%` form.
 
-## Anti-cheat games
+## Confirm frame generation in game
 
-OptiScaler changes game files, so xemfg refuses games with detected anti-cheat. The `xemfg install --allow-anticheat` option is an override for one case: a detected anti-cheat is the only thing blocking an offline single-player install.
+Start the game and open OptiScaler's in-game menu. Check that:
 
-Anti-cheat can ban accounts for these changes. Use the override only for offline single-player play, and do not use it in online modes.
+- the selected frame-generation input matches the plan;
+- the output is XeFG;
+- generated frames are active;
+- the HUD renders correctly and does not ghost.
 
-The opt-in is saved with the install. Later maintenance on that managed install can honor it. It does not make the game eligible for `xemfg install --all-compatible`, and `xemfg fg-input set` has no equivalent override. See [Usage](usage.md#frame-generation-input) for the DLSSG restriction.
+A plan is based on local file evidence, so it cannot promise runtime behavior. If the menu shows a different input or no generated frames, start with [Troubleshooting](troubleshooting.md). [Compatibility](compatibility.md) covers input order and DLSSG conditions, and [Configuration](configuration.md) covers FSR4 and spoof settings.
 
 ## Next steps
 
-- [Usage](usage.md): recurring TUI and CLI workflows, updates, pinning and FSR4 swaps.
-- [Configuration](configuration.md): GPU profiles, frame-generation pairing and vendor conditions.
-- [Troubleshooting](troubleshooting.md): diagnosis, rollback and removal.
-- [Compatibility](compatibility.md): game and GPU support.
-- [Internals](how-it-works.md): detection, downloads, state and restoration.
+- [Usage](usage.md): manage installs, custom directories, updates, pins, and the frame-generation input.
+- [Compatibility](compatibility.md): game tiers, GPU profiles, anti-cheat, and DLSSG admission.
+- [Configuration](configuration.md): GPU selection, FSR4 DLL choices, and OptiScaler settings.
+- [Troubleshooting](troubleshooting.md): diagnosis, rollback, and removal.
+- [How it works](how-it-works.md): detection, downloads, state, and restoration.
