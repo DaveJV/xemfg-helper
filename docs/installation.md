@@ -18,29 +18,33 @@ XeMFG is the frame-generation feature that MFG Unlocker unlocks. The FSR4 DLL is
 
 ### AppImage (x86_64 Linux)
 
-The AppImage is the primary download. It bundles Python and the Python packages XeMFG Helper needs, so you do not need a system Python install. It uses the host's `bsdtar` or `7z` command to unpack game components.
-
-Download `xemfg-helper-0.3.0-x86_64.AppImage` and `SHA256SUMS` from the [latest release](https://github.com/DaveJV/xemfg-helper/releases/latest) into the same directory. From that directory, verify the download, make it executable, and start the terminal interface:
+[Download the latest AppImage](https://github.com/DaveJV/xemfg-helper/releases/latest).
+Python and its dependencies are bundled. From your download directory, make it
+executable and launch it:
 
 ```sh
-sha256sum -c SHA256SUMS
 chmod +x xemfg-helper-0.3.0-x86_64.AppImage
 ./xemfg-helper-0.3.0-x86_64.AppImage
 ```
 
-Run it from a terminal. If FUSE is not available, use the extract-and-run fallback:
+XeMFG Helper runs in a terminal. If you use an AppImage manager, you can import
+it there if the manager supports terminal applications. Install `bsdtar` or
+`7z` from your distribution's repositories if neither is already available.
 
-```sh
-./xemfg-helper-0.3.0-x86_64.AppImage --appimage-extract-and-run
-```
-
-Pass commands after the AppImage path. For example, this prints the install plan for Final Fantasy XVI and stops before changing anything:
+The rest of this guide uses `xemfg` for commands. With the AppImage, substitute
+its path and keep the arguments. For example:
 
 ```sh
 ./xemfg-helper-0.3.0-x86_64.AppImage install ff16 --dry-run
 ```
 
-The rest of this guide writes commands as `xemfg`. If you use the AppImage, substitute the AppImage path and keep the arguments, as in the example above.
+#### Optional verification and troubleshooting
+
+- To verify your download, save `SHA256SUMS` alongside the AppImage and run
+  `sha256sum -c SHA256SUMS`.
+- If you encounter a FUSE error, install FUSE support from your distribution's
+  repositories. If FUSE is unavailable in your environment, use
+  `./xemfg-helper-0.3.0-x86_64.AppImage --appimage-extract-and-run` instead.
 
 ### Arch Linux and CachyOS
 

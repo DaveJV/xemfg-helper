@@ -55,43 +55,23 @@ is safe to mod.
 
 ### Install the helper
 
-The AppImage is the primary download for x86_64 Linux. It bundles Python, so it
-does not need a separate Python install. The Arch package and pipx install from
-source and need Python 3.11 or newer. Every method needs an archive extractor
-(`bsdtar` or the `7z` command from 7-Zip/p7zip) to unpack game components.
-
 **AppImage (x86_64 Linux)**
 
-Download `xemfg-helper-0.3.0-x86_64.AppImage` and `SHA256SUMS` from the
-[latest release](https://github.com/DaveJV/xemfg-helper/releases/latest) into
-the same directory, then verify and run it from a terminal:
+[Download the latest AppImage](https://github.com/DaveJV/xemfg-helper/releases/latest).
+Make it executable and launch it from a terminal:
 
 ```sh
 cd ~/Downloads
-sha256sum -c SHA256SUMS
 chmod +x xemfg-helper-0.3.0-x86_64.AppImage
 ./xemfg-helper-0.3.0-x86_64.AppImage
 ```
 
-XeMFG Helper is a terminal application, not a GUI desktop app. If FUSE is not
-available on the host, use the extract-and-run fallback:
+You can also use your preferred AppImage manager if it supports terminal
+applications. Python is bundled; only `bsdtar` or `7z` is needed to unpack game
+components. See the [installation guide](docs/installation.md#appimage-x86_64-linux)
+for optional download verification and FUSE troubleshooting.
 
-```sh
-./xemfg-helper-0.3.0-x86_64.AppImage --appimage-extract-and-run
-```
-
-Pass commands after the AppImage path. For example, this lists your games
-without changing anything:
-
-```sh
-./xemfg-helper-0.3.0-x86_64.AppImage scan
-```
-
-The instructions below use `xemfg` for commands. If you installed the AppImage,
-substitute the AppImage path and keep the arguments, as in the example above.
-
-The AppImage runtime uses libfuse 3.15.0 under LGPL 2.1. Use `--appimage-extract`
-to access the [runtime sources and relinking instructions](packaging/appimage/runtime-source/README.md).
+When using the CLI examples below, replace `xemfg` with the AppImage path.
 
 **Arch Linux and CachyOS**
 
@@ -156,6 +136,9 @@ covers batch installation.
 XeMFG Helper is an independent installer and manager. It downloads and verifies
 upstream files as needed and distributes the helper itself under the MIT license.
 See [LICENSE](LICENSE).
+
+The AppImage runtime uses libfuse 3.15.0 under LGPL 2.1. Use `--appimage-extract`
+to access the [runtime sources and relinking instructions](packaging/appimage/runtime-source/README.md).
 
 - [OptiScaler](https://github.com/optiscaler/OptiScaler) and its [nightly builds](https://github.com/optiscaler/OptiScaler-nightly).
 - dashdogy's [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) and the [OptiScaler build](https://github.com/dashdogy/OptiScaler) it pairs with.
