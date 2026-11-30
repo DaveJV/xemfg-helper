@@ -1,0 +1,13 @@
+#!/bin/sh
+# XeMFG Helper AppImage entry point.
+#
+# Resolve this file's own directory without relying on the caller's working
+# directory or on host tools. Use the bundled, relocatable CPython and isolated
+# mode (-I) so host PYTHON* settings cannot change the run. PATH is left alone
+# for host commands the application may launch, and no LD_LIBRARY_PATH is set.
+case $0 in
+    */*) appdir=${0%/*} ;;
+    *) appdir=. ;;
+esac
+appdir=$(CDPATH= cd -- "$appdir" 2>/dev/null && pwd -P) || exit 1
+exec "$appdir/usr/python/bin/python3" -I -B -m xemfg.cli "$@"

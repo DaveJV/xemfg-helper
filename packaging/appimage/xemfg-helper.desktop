@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=XeMFG Helper
+GenericName=XeMFG setup helper
+Comment=Install and maintain XeMFG (MFG Unlocker + OptiScaler) for Proton games
+Exec=xemfg-helper
+Icon=xemfg-helper
+Terminal=true
+Categories=Utility;
+Keywords=xemfg;optiscaler;frame;generation;proton;
+StartupNotify=false

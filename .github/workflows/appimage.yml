@@ -1,0 +1,111 @@
+name: AppImage
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    name: Build and smoke-test x86_64 AppImage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the project version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 - <<'PY'
+          import tomllib
+          with open("pyproject.toml", "rb") as fh:
+              print(tomllib.load(fh)["project"]["version"])
+          PY
+          )
+          test -n "$version"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the pushed tag matches the project version
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected="refs/tags/v${VERSION}"
+          if [ "$GITHUB_REF" != "$expected" ]; then
+            echo "tag $GITHUB_REF does not match pyproject version v${VERSION}" >&2
+            exit 1
+          fi
+
+      - name: Build the AppImage
+        shell: bash
+        run: bash packaging/appimage/build.sh
+
+      - name: Smoke-test the AppImage on the runner
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash packaging/appimage/smoke-test.sh \
+            "$PWD/dist/release/xemfg-helper-${VERSION}-x86_64.AppImage"
+
+      - name: Smoke-test on Debian 11 (glibc 2.31, no network, unprivileged)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker run --rm --network none --user 65534:65534 \
+            --tmpfs /tmp:rw,exec,mode=1777 \
+            -e TMPDIR=/tmp \
+            -v "$PWD/dist/release:/artifacts:ro" \
+            -v "$PWD/packaging/appimage:/appimage-packaging:ro" \
+            debian@sha256:70509c95d1857a3704c0a5d92ee2e0adac95f612a9386889d70760bfd7c1ebba \
+            /bin/bash /appimage-packaging/smoke-test.sh \
+            "/artifacts/xemfg-helper-${VERSION}-x86_64.AppImage"
+
+      - name: Smoke-test on AlmaLinux 8 (glibc 2.28, no network, unprivileged)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker run --rm --network none --user 65534:65534 \
+            --tmpfs /tmp:rw,exec,mode=1777 \
+            -e TMPDIR=/tmp \
+            -v "$PWD/dist/release:/artifacts:ro" \
+            -v "$PWD/packaging/appimage:/appimage-packaging:ro" \
+            almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 \
+            /bin/bash /appimage-packaging/smoke-test.sh \
+            "/artifacts/xemfg-helper-${VERSION}-x86_64.AppImage"
+
+      - name: Verify the release files before upload
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          appimage="dist/release/xemfg-helper-${VERSION}-x86_64.AppImage"
+          test -f "$appimage"
+          test -f dist/release/SHA256SUMS
+          test "$(find dist/release -mindepth 1 -maxdepth 1 | wc -l)" -eq 2
+          test -x "$appimage"
+
+      - name: Upload the AppImage and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xemfg-helper-${{ steps.version.outputs.version }}-x86_64
+          path: |
+            dist/release/xemfg-helper-${{ steps.version.outputs.version }}-x86_64.AppImage
+            dist/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

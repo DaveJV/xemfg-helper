@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="XeMFG Helper terminal icon">
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="#1b1f2a"/>
+  <rect x="24" y="40" width="208" height="176" rx="18" fill="#11151d" stroke="#3a4152" stroke-width="6"/>
+  <circle cx="48" cy="62" r="6" fill="#ff6b6b"/>
+  <circle cx="68" cy="62" r="6" fill="#ffd166"/>
+  <circle cx="88" cy="62" r="6" fill="#5ee0a0"/>
+  <path d="M64 104 L104 134 L64 164" fill="none" stroke="#5ee0a0" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="124" y="152" width="72" height="14" rx="7" fill="#e6edf3"/>
+</svg>

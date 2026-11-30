@@ -6,14 +6,41 @@ This walkthrough installs XeMFG Helper, sets up one game under Proton, and confi
 
 ## What you need
 
-- Python 3.11 or newer. The package manager or pipx installs the Python packages XeMFG Helper uses.
-- `bsdtar` from libarchive, or 7-Zip. XeMFG Helper uses one of them to unpack release archives.
+- An x86_64 Linux system and a terminal for the AppImage. XeMFG Helper is a terminal application, not a GUI desktop app.
+- Python 3.11 or newer for the Arch package, pipx, and source installs. The AppImage bundles Python.
+- `bsdtar` from libarchive, or the `7z` command from 7-Zip/p7zip. XeMFG Helper uses one of them to unpack release archives.
 - A 64-bit DirectX 12 or Vulkan game with FSR frame generation or a supported upscaler.
 - A signed-in GitHub CLI (`gh`) is optional. XeMFG Helper uses its token for authenticated GitHub API requests, which have a higher rate limit.
 
 XeMFG is the frame-generation feature that MFG Unlocker unlocks. The FSR4 DLL is the separate file that performs FSR 4 upscaling; XeMFG Helper places it in OptiScaler's folder. The setup below covers both.
 
 ## Install XeMFG Helper
+
+### AppImage (x86_64 Linux)
+
+The AppImage is the primary download. It bundles Python and the Python packages XeMFG Helper needs, so you do not need a system Python install. It uses the host's `bsdtar` or `7z` command to unpack game components.
+
+Download `xemfg-helper-0.3.0-x86_64.AppImage` and `SHA256SUMS` from the [latest release](https://github.com/DaveJV/xemfg-helper/releases/latest) into the same directory. From that directory, verify the download, make it executable, and start the terminal interface:
+
+```sh
+sha256sum -c SHA256SUMS
+chmod +x xemfg-helper-0.3.0-x86_64.AppImage
+./xemfg-helper-0.3.0-x86_64.AppImage
+```
+
+Run it from a terminal. If FUSE is not available, use the extract-and-run fallback:
+
+```sh
+./xemfg-helper-0.3.0-x86_64.AppImage --appimage-extract-and-run
+```
+
+Pass commands after the AppImage path. For example, this prints the install plan for Final Fantasy XVI and stops before changing anything:
+
+```sh
+./xemfg-helper-0.3.0-x86_64.AppImage install ff16 --dry-run
+```
+
+The rest of this guide writes commands as `xemfg`. If you use the AppImage, substitute the AppImage path and keep the arguments, as in the example above.
 
 ### Arch Linux and CachyOS
 
@@ -24,9 +51,9 @@ cd xemfg-helper/packaging/arch
 makepkg -si
 ```
 
-Run `makepkg -si` as your normal user, not as root. The package pulls in the Python dependencies and `libarchive`, which provides `bsdtar`. 7-Zip is an optional fallback extractor.
+Run `makepkg -si` as your normal user, not as root. The package pulls in the Python dependencies and `libarchive`, which provides `bsdtar`. The `7z` command from 7-Zip or p7zip is an optional fallback extractor.
 
-The package recipe builds the `v0.2.1` release. This guide also covers newer source features such as custom directories and frame-generation input switching. To use those features from this checkout, install `pipx` and `libarchive` and run `pipx install .` from the repository root. Run `pipx ensurepath` and open a new terminal. Use one installation method so your shell finds the intended version.
+The package recipe builds the `v0.3.0` release tag. To install a source checkout instead, including an unreleased branch, install `pipx` and `libarchive` and run `pipx install .` from the repository root. Run `pipx ensurepath` and open a new terminal. Use one installation method so your shell finds the intended version.
 
 ### Debian 12 and 13, Ubuntu 24.04 and newer
 

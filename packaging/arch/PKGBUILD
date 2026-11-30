@@ -1,7 +1,7 @@
 # Maintainer: DaveJV
 pkgname=xemfg-helper
-pkgver=0.2.1
-pkgrel=2
+pkgver=0.3.0
+pkgrel=1
 pkgdesc="Install and maintain XeMFG (MFG Unlocker + dashdogy OptiScaler) for Proton games (Steam, Faugus Launcher)"
 arch=('any')
 url="https://github.com/DaveJV/xemfg-helper"
@@ -10,23 +10,25 @@ depends=('python' 'python-typer' 'python-textual' 'python-pefile' 'python-rapidf
          'python-tomli-w' 'python-rich' 'libarchive')
 optdepends=('7zip: fallback extractor'
             'github-cli: authenticated GitHub API requests (avoids rate limits)')
-makedepends=('python-build' 'python-installer' 'python-hatchling')
+makedepends=('git' 'python-build' 'python-installer' 'python-hatchling')
 checkdepends=('python-pytest' 'python-pytest-asyncio')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('5fa424c941097d36b1e2e4eab7e7656d7da9558c53bd1ad81ae08d4173b5a361')
+# Git validates the downloaded objects and resolves the tag at build time. The
+# tag can move, so this is not a source-archive checksum or tag signature.
+source=("${pkgname}::git+${url}.git#tag=v${pkgver}")
+sha256sums=('SKIP')
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$srcdir/$pkgname"
   python -m build --wheel --no-isolation
 }
 
 check() {
-  cd "$pkgname-$pkgver"
+  cd "$srcdir/$pkgname"
   PYTHONPATH=src python -m pytest -q
 }
 
 package() {
-  cd "$pkgname-$pkgver"
+  cd "$srcdir/$pkgname"
   python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
