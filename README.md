@@ -18,6 +18,12 @@ Launcher games itself, sets everything up in one step and keeps it up to date.
 - Updates each part on its own, with pinning, rollback and full removal.
 - Verifies downloads, previews changes, backs up replaced files and repairs broken installs, from a terminal UI or command line.
 
+<p align="center">
+  <img src="docs/xemfg-tui.png" alt="XeMFG terminal UI showing detected games, compatibility and installation details" width="900">
+  <br>
+  <em>XeMFG terminal UI: game discovery, compatibility and installation management.</em>
+</p>
+
 ## Before you install
 
 - **What it changes.** It adds files next to the game's exe, backs up anything it replaces and sets a launch option. See [How it works](#how-it-works).
