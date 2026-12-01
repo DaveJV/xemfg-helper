@@ -48,6 +48,13 @@ class TerminalUI:
             return False
         return typer.confirm(message, default=False)
 
+    def confirm_launcher_shutdown(self, message: str) -> bool:
+        """Closing a launcher needs its own answer; --yes never implies permission to close it."""
+        if not sys.stdin.isatty():
+            raise OpError(f"{message} No terminal is available to ask for consent. "
+                          "Close the launcher yourself, then run the command again.")
+        return typer.confirm(message, default=False)
+
     def pick(self, prompt: str, options: list[str]) -> int | None:
         if not sys.stdin.isatty():
             err.print(f"{prompt} (ambiguous; options: {', '.join(options)})")
@@ -520,7 +527,14 @@ def update(games: Optional[list[str]] = typer.Argument(None, help="one or more g
             con.print(f"manifest: current pairing {sid}{' (new)' if changed else ''}")
         except Exception as e:
             err.print(f"[yellow]manifest refresh failed ({e}); using the local manifest[/]")
-    for g in _games(ctx, games, all_):
+    games_ = _games(ctx, games, all_)
+    if all_ or len(games_) > 1:
+        for r in ops.update_batch(ctx, games_, dry_run=dry_run, yes=yes, only=comps or None,
+                                  to={comps[0]: to} if to else None, allow_unverified=allow_unverified,
+                                  gpu_choice=picked):
+            con.print(f"{r.game.title}: {r.message or 'not updated'}")
+        return
+    for g in games_:
         try:
             r = ops.update(ctx, g, dry_run=dry_run, yes=yes, only=comps or None,
                            to={comps[0]: to} if to else None, allow_unverified=allow_unverified,
@@ -637,6 +651,16 @@ def repair(game: Optional[str] = typer.Argument(None), all_: bool = typer.Option
     ctx = ctx_for(yes)
     games = installed_games(ctx) if all_ else [pick_installed(ctx, game)]
     picked = GpuChoice()  # one command is one logical operation
+    if all_ and not clean:
+        for r in ops.repair_batch(ctx, games, reset_ini=reset_ini, dry_run=dry_run, yes=yes,
+                                  proxy=_check_proxy(proxy), gpu_choice=picked):
+            con.print(f"{r.game.title}: {r.message or 'not changed'}")
+        return
+    if all_ and clean:
+        for r in ops.repair_clean_batch(ctx, games, dry_run=dry_run, yes=yes,
+                                        proxy=_check_proxy(proxy), gpu_choice=picked):
+            con.print(f"{r.game.title}: {r.message or 'not changed'}")
+        return
     for g in games:
         try:
             r = ops.repair(ctx, g, reset_ini=reset_ini, clean=clean, dry_run=dry_run, yes=yes,
@@ -713,13 +737,14 @@ def gc(dry_run: bool = typer.Option(False, "--dry-run"), yes: bool = typer.Optio
 @app.command("launch-opts")
 @guarded
 def launch_opts(game: Optional[str] = typer.Argument(None),
-                apply_queued: bool = typer.Option(False, "--apply-queued", help="write queued Steam launch options now")):
+                apply_queued: bool = typer.Option(False, "--apply-queued", help="write queued Steam launch options now"),
+                yes: bool = typer.Option(False, "--yes", "-y", help="do not ask for confirmation (legacy recovery)")):
     """Print the launch options (Faugus lines and the Steam %command% form)."""
     from .core.ops import launch
 
-    ctx = ctx_for()
+    ctx = ctx_for(yes)
     if apply_queued:
-        done = launch.apply_queued(ctx)
+        done = launch.apply_queued(ctx, yes=yes)
         con.print("\n".join(done) if done else "no queued Steam launch options")
         return
     g = ctx.resolve(game)

@@ -122,20 +122,29 @@ def test_incompatible_and_dlssg_refused(env, tmp_path):
         apply.build(ctx, ctx.resolve("SlGame"), apply.Request())
 
 
-def test_steam_running_queues_launch_options(env):
+def test_steam_running_closes_and_reopens_after_consent(env):
     world, m, f = env
     world.steam_game("500", "Steamy", TIER_FILES["native"], launch_options="-dx12")
-    ctx = make_ctx(world, f, steam_running=True)
+    ctx = make_ctx(world, f, steam_running=True, shutdown_answer=True)
     g = ctx.resolve("500")
     ops.install(ctx, g, apply.Request(), yes=True)
-    assert world.steam_launch_options("500") == "-dx12"  # untouched while Steam runs
-    q = json.loads(world.paths.registry_file.read_text())["steam_queue"]
-    assert q["500"]["options"] == 'WINEDLLOVERRIDES="dxgi=n,b" %command% -dx12'
-    ctx2 = make_ctx(world, f, steam_running=False)
-    from xemfg.core.ops import launch
-    launch.apply_queued(ctx2)
+    calls = ctx.fake_commands.calls
+    assert ["/usr/bin/steam", "-shutdown"] in calls
+    assert ["/usr/bin/steam"] in calls
     assert world.steam_launch_options("500") == 'WINEDLLOVERRIDES="dxgi=n,b" %command% -dx12'
-    assert json.loads(world.paths.registry_file.read_text())["steam_queue"] == {}
+    assert "steam_queue" not in json.loads(world.paths.registry_file.read_text()) or \
+        json.loads(world.paths.registry_file.read_text())["steam_queue"] == {}
+
+
+def test_steam_running_without_consent_writes_nothing(env):
+    world, m, f = env
+    world.steam_game("500", "Steamy", TIER_FILES["native"], launch_options="-dx12")
+    ctx = make_ctx(world, f, steam_running=True)  # shutdown_answer defaults to None: no consent
+    g = ctx.resolve("500")
+    ops.install(ctx, g, apply.Request(), yes=True)
+    assert world.steam_launch_options("500") == "-dx12"
+    assert ctx.fake_commands.calls == []
+    assert not world.paths.registry_file.exists()
 
 
 def test_steam_closed_writes_directly(env):
@@ -196,6 +205,29 @@ def test_update_then_rollback(env, tmp_path):
     assert sha((root / "dxgi.dll").read_bytes()) == m.get("t1").optiscaler.sha256
     assert (root / "OptiScaler/only_in_t1.dll").exists() and not (root / "OptiScaler/new_in_t2.dll").exists()
     assert ini.Ini(ini.read_text(path)).get("DLSSG", "FramerateTargetDMFG") == "99"
+
+
+def test_update_batch_reports_current_games_when_another_updates(env, tmp_path):
+    world, m, f = env
+    roots = [world.faugus_game("a", "Alpha", tmp_path / "A", TIER_FILES["native"]),
+             world.faugus_game("b", "Beta", tmp_path / "B", TIER_FILES["native"])]
+    ctx = make_ctx(world, f)
+    games = [ctx.resolve("a"), ctx.resolve("b")]
+    for game in games:
+        assert ops.install(ctx, game, apply.Request(), yes=True).ok
+    m.current = "t2"
+    m.set_latest_from("t2")
+    m.save(world.paths.manifest_file)
+    ctx.reload_manifest()
+    assert ops.update(ctx, games[0], yes=True).ok  # Alpha is current; Beta stays on t1
+
+    results = ops.update_batch(ctx, games, yes=True)
+
+    assert len(results) == 2
+    assert results[0].ok and results[0].message == "up to date"
+    assert results[1].ok and "nightly nightly-t1 -> nightly-t2" in results[1].message
+    assert GameState.load(roots[0]).set == "t2"
+    assert GameState.load(roots[1]).set == "t2"
 
 
 def test_keeps_existing_cyboman_unless_told(env, tmp_path):

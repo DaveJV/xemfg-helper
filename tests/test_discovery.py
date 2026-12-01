@@ -331,3 +331,28 @@ def test_snapshot_diff_new_games(world, tmp_path):
     lib = scan(world)
     library.diff_snapshot(lib, snap)
     assert lib.new_keys == set()
+
+
+
+def test_media_tools_do_not_win_executable_ranking(world, tmp_path):
+    root = tmp_path / "MediaGame"
+    world._files(root, {"MediaGame.exe": make_pe(), "FFMPEG.EXE": make_pe(size=500000),
+                       "ffprobe.exe": make_pe(size=600000)})
+    assert exefinder.find_exe(root).exe == root / "MediaGame.exe"
+    assert not exefinder.is_non_game_exe("FFmpegAdventure.exe")
+
+
+def test_media_tools_are_not_discovered_as_custom_games(world, tmp_path):
+    root = tmp_path / "Games"
+    world._files(root / "FFmpeg", {"bin/ffmpeg.exe": make_pe(), "bin/FFPROBE.EXE": make_pe()})
+    world._files(root / "MediaGame", {"MediaGame.exe": make_pe()})
+    games = scan(world, roots=[str(root)]).games
+    assert [g.exe for g in games] == [root / "MediaGame/MediaGame.exe"]
+
+
+def test_media_tools_are_not_discovered_in_faugus_prefix(world, tmp_path):
+    world.faugus_game("media", "MediaGame", tmp_path / "Games/MediaGame", {})
+    dc = world.faugus_prefixes / "media/drive_c"
+    world._files(dc / "Program Files/FFmpeg", {"ffmpeg.exe": make_pe(), "ffprobe.exe": make_pe()})
+    games = scan(world).games
+    assert [g.key for g in games] == ["faugus:media"]

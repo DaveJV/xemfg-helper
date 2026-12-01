@@ -70,8 +70,8 @@ Make it executable and launch it from a terminal:
 
 ```sh
 cd ~/Downloads
-chmod +x xemfg-helper-0.3.1-x86_64.AppImage
-./xemfg-helper-0.3.1-x86_64.AppImage
+chmod +x xemfg-helper-0.3.2-x86_64.AppImage
+./xemfg-helper-0.3.2-x86_64.AppImage
 ```
 
 A compatible external AppImage manager may integrate and launch it if the
@@ -89,8 +89,7 @@ requirements.
 ### Set up a game
 
 1. For a Steam game, select a Proton compatibility tool in the game's
-   properties and close Steam before installing the mod. Close Faugus Launcher
-   as well if the game is listed there.
+   properties.
 2. Open XeMFG Helper, select a **Native FG** game in the Library, and choose
    **Install selected**. Follow the prompts, review the proposed changes, and
    confirm. A single-game install can prompt for the frame-generation input;
@@ -101,13 +100,12 @@ requirements.
 3. Launch the game as usual. In the OptiScaler overlay, check the active input
    and XeFG output, then look for generated frames and check how the HUD behaves.
 
-If Steam was open during setup, any launch-option change is queued. Close
-Steam, then apply the queue with the command in the
-[advanced command-line guide](docs/cli.md#launch-options-and-the-steam-queue).
-The **Cleanup** tab's **Doctor** reports the queue. For a custom launcher, use
-the launch options shown in the install plan or the advanced guide's
-launch-options command. The
-[first-game setup guide](docs/installation.md) covers Faugus Launcher and
+If Steam or Faugus Launcher is running when a launch option must change, the
+preview names the launcher and asks before closing it. The helper closes it
+gracefully, writes the change, and reopens it once; it never starts a game or
+forces a running game to quit. Close the game yourself if one is active, then
+retry. For a custom launcher, use the launch options shown in the install plan.
+The [first-game setup guide](docs/installation.md) covers Faugus Launcher and
 custom launch options in detail.
 
 ## Where to go next
@@ -125,7 +123,7 @@ custom launch options in detail.
 - [See what the helper changes](docs/how-it-works.md) for details on discovery,
   downloads, game files, and launcher settings.
 - [Advanced CLI](docs/cli.md) for scripts, targeted updates, direct executable
-  paths, rollback, pinning, and queued Steam changes.
+  paths, rollback, pinning, and legacy queue recovery.
 
 ## Credits
 

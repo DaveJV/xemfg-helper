@@ -21,6 +21,7 @@ from .discovery.steam import steam_running
 from .launchers.faugus_writer import faugus_running
 from .models import CompatReport, Game
 from .net import Fetcher
+from .plan import FileSnapshot
 from .platform import LauncherLocations, Paths
 from .registry import Registry
 
@@ -49,10 +50,18 @@ class ScriptedUI:
     picks: list[int] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
     confirms: list[str] = field(default_factory=list)
+    shutdown_answer: bool | None = None
 
     def confirm(self, message: str) -> bool:
         self.confirms.append(message)
         return self.answer
+
+    def confirm_launcher_shutdown(self, message: str) -> bool:
+        self.confirms.append(message)
+        if self.shutdown_answer is None:
+            self.messages.append("cannot close the launcher without explicit consent: " + message)
+            return False
+        return self.shutdown_answer
 
     def pick(self, prompt: str, options: list[str]) -> int | None:
         self.messages.append(f"pick: {prompt} {options}")
@@ -80,10 +89,14 @@ class Context:
     _manifest: manifest_mod.Manifest | None = None
     _library: library_mod.Library | None = None
     _registry: Registry | None = None
+    _registry_snapshot: FileSnapshot | None = None
     _fetcher: Fetcher | None = None
     _compat: dict[str, CompatReport] = field(default_factory=dict)
     sysfs: Path = Path("/sys")
     _gpus: list | None = None
+    processes: object | None = None  # launchers.control.ProcessTable (tests replace it)
+    commands: object | None = None  # launchers.control.CommandRunner
+    clock: object | None = None  # launchers.control.Clock
 
     def __post_init__(self):
         if self.config is None:
@@ -116,8 +129,43 @@ class Context:
         if self._registry is None:
             from .migrate import upgrade_registry
 
-            self._registry = upgrade_registry(Registry.load(self.paths.registry_file), self.manifest)
+            snapshot = FileSnapshot.capture(self.paths.registry_file)
+            self._registry = upgrade_registry(
+                Registry.load(self.paths.registry_file, snapshot=snapshot), self.manifest)
+            self._registry_snapshot = snapshot
         return self._registry
+
+    def registry_snapshot_for(self, registry: Registry | None = None) -> FileSnapshot:
+        """The exact bytes `registry` corresponds to, or refuse a stale in-memory registry.
+
+        A cached registry may predate an external edit. Use the original load snapshot only
+        when it still describes this registry, and otherwise accept the current file only when
+        its upgraded content is identical. Never serialize stale entries over newer bytes.
+        """
+        from .migrate import upgrade_registry
+        from .plan import StalePlanError
+
+        reg = self.registry if registry is None else registry
+        path = Path(self.paths.registry_file)
+        snapshot = self._registry_snapshot
+        if snapshot is not None and Path(snapshot.path) == path:
+            probe = upgrade_registry(Registry.load(path, snapshot=snapshot), self.manifest)
+            if probe == reg:
+                current = FileSnapshot.capture(path)
+                if (current.present, current.content) != (snapshot.present, snapshot.content):
+                    raise StalePlanError(
+                        f"{path} changed since the registry was loaded; rebuild the preview")
+                return snapshot
+        current = FileSnapshot.capture(path)
+        disk = upgrade_registry(Registry.load(path, snapshot=current), self.manifest)
+        if disk != reg:
+            raise StalePlanError(f"{path} changed since the registry was loaded; rebuild the preview")
+        return current
+
+    def publish_registry(self, registry: Registry, data: bytes) -> None:
+        """Publish the registry only after its exact bytes were persisted."""
+        self._registry = registry
+        self._registry_snapshot = FileSnapshot.from_content(self.paths.registry_file, data)
 
     def state(self, exe_dir: Path):
         """A game's .xemfg/state.json, upgraded to the current schema in memory (written on the next change)."""

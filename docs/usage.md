@@ -61,7 +61,7 @@ The Installed tab lists registered installs with health, set, FSR4 DLL, proxy, a
 
 **Status** opens a read-only report of the recorded set, the managed file count, the options, and every finding, with a suggested fix where there is one. **Diagnose** checks the launcher settings and INI. When an `RTXMFG-*.log` exists, it also reports available facts about the builds that ran, plugin API acceptance, session end, and log errors or fault stacks. It lists recent crash dump filenames when found.
 
-Use **Cleanup** > **Doctor** to see findings for all active installs and the Steam queue. Use **Repair** for the ordinary fix. [Troubleshooting](troubleshooting.md) covers the recovery sequence and the repair variants that are CLI-only.
+Use **Cleanup** > **Doctor** to see findings for all active installs and any legacy queued Steam entries. Use **Repair** for the ordinary fix. [Troubleshooting](troubleshooting.md) covers the recovery sequence and the repair variants that are CLI-only.
 
 ### Repair an install
 
@@ -89,19 +89,19 @@ FSR4 is the upscaling DLL, not XeMFG frame generation. An explicit choice that d
 
 ### Uninstall
 
-Choose **Uninstall** on the highlighted game, review the plan, and confirm. Uninstall removes the files xemfg added, restores files it replaced from its backups when available, removes an `OptiScaler.ini` it created or restores recorded values in an existing one, removes xemfg state and backups, removes the Wine override and environment changes it added, and marks the registry entry removed. Close Steam and Faugus before uninstalling. [Troubleshooting](troubleshooting.md#remove-xemfg-from-a-game) covers the ownership limits and the Steam queue case.
+Choose **Uninstall** on the highlighted game, review the plan, and confirm. Uninstall removes the files xemfg added, restores files it replaced from its backups when available, removes an `OptiScaler.ini` it created or restores recorded values in an existing one, removes xemfg state and backups, removes the Wine override and environment changes it added, and marks the registry entry removed. If Steam or Faugus Launcher is running, uninstall asks before closing it and reopens it once afterwards. [Troubleshooting](troubleshooting.md#remove-xemfg-from-a-game) covers the ownership limits and legacy queue entries.
 
 ## Updates: check and update components
 
 The helper checks for updates at startup. **Check again** repeats the comparison and updates the tab count. The report lists each component's installed and newest version, its status, and any unverified combination. It also notes a newer AMD FSR SDK that the official DLL list does not know yet.
 
-**Update all** refreshes the manifest, falling back to the local copy if the refresh fails. It plans updates for eligible unpinned components and asks once before applying the combined plan, including any warnings about unverified combinations. It skips installs it cannot find in the current Library, which can include a custom game installed by executable path. Add its folder under **Custom Directories** or use the [advanced CLI guide](cli.md) to update that install directly.
+**Update all** refreshes the manifest, falling back to the local copy if the refresh fails. It plans updates for eligible unpinned components and asks once before applying the combined plan, including any warnings about unverified combinations. It rebuilds each plan before writing, and a launcher named by the preview is closed and reopened at most once for the whole batch. If a rebuilt launch change no longer matches the preview, nothing in the batch is written. It skips installs it cannot find in the current Library, which can include a custom game installed by executable path. Add its folder under **Custom Directories** or use the [advanced CLI guide](cli.md) to update that install directly.
 
 The tab has no per-game update, component-only update, pin, unpin, or rollback control. Pinning is metadata only and changes no game file. **Check again** reports a pinned component as pinned instead of suggesting a newer version. The pinnable components are nightly, optiscaler, mfgu, and fsr4. Use the [advanced CLI guide](cli.md) for targeted updates and pins, and [Troubleshooting](troubleshooting.md#roll-back-a-component-or-combination) for rollback. Updates create the install history that rollback uses; pinning does not.
 
 ## Cleanup: doctor, prune, GC
 
-**Doctor** lists active installs with their health and findings. It also reports queued Steam launch changes. Close Steam, then apply the queue with the [advanced CLI guide](cli.md#launch-options-and-the-steam-queue). The interface has no apply-queue button.
+**Doctor** lists active installs with their health and findings. It also reports legacy queued Steam launch changes; normal repair reconstructs them, and the [advanced CLI guide](cli.md#legacy-queued-entries) has the direct recovery command. The interface has no apply-queue button.
 
 **Prune** looks for installed games whose folder is gone or has moved. Review the list: moved games are re-pointed, and entries whose folders are gone are dropped. Confirm to apply the plan.
 
@@ -119,7 +119,7 @@ Use the [advanced CLI guide](cli.md) for these tasks:
 - repair with an explicit proxy name;
 - install with the anti-cheat override;
 - adopt an existing OptiScaler setup;
-- apply queued Steam launch options;
+- recover legacy queued Steam launch options;
 - reprint launch options on demand for a custom launcher;
 - install by direct executable path;
 - read-only frame-generation input and FSR4 reports;

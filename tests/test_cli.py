@@ -7,16 +7,19 @@ from xemfg.core.config import Config
 from xemfg.core.context import Context
 from xemfg.core.state import GameState
 
-from fakes import ASI_LOADER_DLL, TIER_FILES, make_pe
+from fakes import ASI_LOADER_DLL, TIER_FILES, fake_runtime, make_pe
 from fakeset import default_sysfs, setup_sets
 
 runner = CliRunner()
 
 
 def patch(monkeypatch, world, fetcher):
+    runtime = fake_runtime(world.tmp)
+
     def default(ui):
         return Context(world.paths, world.locations(), ui, lambda: fetcher,
-                       steam_running_fn=lambda: False, faugus_running_fn=lambda: False, sysfs=default_sysfs(world))
+                       steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
+                       sysfs=default_sysfs(world), **runtime)
     monkeypatch.setattr(Context, "default", staticmethod(default))
 
 

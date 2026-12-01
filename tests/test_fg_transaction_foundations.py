@@ -478,11 +478,11 @@ def test_failure_at_each_staged_write_restores_ini_state_registry_and_backups(en
     real_write = plan_mod.atomic_write_bytes
     calls: list[Path] = []
 
-    def flaky(path, data):
+    def flaky(path, data, **kwargs):
         calls.append(Path(path))
         if len(calls) == fail_at:
             raise OSError("injected staged write failure")
-        real_write(path, data)
+        real_write(path, data, **kwargs)
 
     monkeypatch.setattr(plan_mod, "atomic_write_bytes", flaky)
 

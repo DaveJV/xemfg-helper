@@ -104,6 +104,25 @@ class TuiUI:
     def confirm(self, message: str) -> bool:
         return True
 
+    def confirm_launcher_shutdown(self, message: str) -> bool:
+        """A separate modal for a launcher that opened after the preview, never TuiUI.confirm."""
+        if threading.current_thread() is threading.main_thread():
+            return False
+        ev = threading.Event()
+        box: dict = {}
+
+        def show():
+            def done(v):
+                box["v"] = bool(v)
+                ev.set()
+
+            self.app.push_screen(PlanScreen("Close the launcher to continue?", message,
+                                            "Close launcher and apply"), done)
+
+        self.app.call_from_thread(show)
+        ev.wait()
+        return box.get("v", False)
+
     def pick(self, prompt: str, options: list[str]) -> int | None:
         if threading.current_thread() is threading.main_thread():
             return None
@@ -634,7 +653,13 @@ class XemfgApp(App):
                 preps.append(prep)
             except Exception as e:
                 failed.append(f"{g.title}: {e}")
+        from ..core.ops.run import launch_approval
+
+        approvals = {p.game.key: launch_approval(p.plan) for p in preps}
         text = "\n\n".join(p.plan.render() for p in preps)
+        consent, label, session = self.consent_for([p.plan for p in preps])
+        if consent:
+            text += "\n\n" + consent
         if failed:
             text += "\n\nNOT INSTALLABLE:\n" + "\n".join(failed)
         if dry:
@@ -648,28 +673,56 @@ class XemfgApp(App):
 
         def after(ok):
             if ok:
-                self.run_install([p.game for p in preps])
+                self.run_install([p.game for p in preps], approvals, session, bool(consent))
             else:
                 self.install_requests = {}  # cancelled: drop this operation's GPU pick and requests
 
-        self.call_from_thread(self.push_screen, PlanScreen(f"Install XeMFG into {len(preps)} game(s)?", text, "Install"),
-                              after)
+        self.call_from_thread(self.push_screen, PlanScreen(f"Install XeMFG into {len(preps)} game(s)?",
+                                                          text, label), after)
 
     @work(thread=True, exclusive=True, group="op")
-    def run_install(self, games: list[Game]) -> None:
+    def run_install(self, games: list[Game], approvals: dict, session, approved: bool) -> None:
+        from ..core.ops.run import execute_plans, launch_approval
+
         n = len(games)
+        plans, built_games = [], []
+        stale = False
         for i, g in enumerate(games):
             self.post_progress(i, n)
             self._set_status(g.key, "installing...")
             try:
                 req = getattr(self, "install_requests", {}).get(g.key) or apply.Request()
                 prep = apply.build(self.ctx, g, req)
-                prep.plan.execute()
-                self._set_status(g.key, "installed")
-                self.post_log(f"[$success]installed[/] {g.title}")
+                if approvals.get(g.key) != launch_approval(prep.plan):
+                    stale = True
+                    self._set_status(g.key, "failed")
+                    self.post_log(f"[$error]{g.title}: launch options or the pinned account changed since "
+                                  "the preview; nothing was written[/]")
+                    continue
+                if session is not None and prep.plan.launch_changes:
+                    prep.plan.launcher_session = session
+                plans.append(prep.plan)
+                built_games.append(g)
             except Exception as e:
                 self._set_status(g.key, "failed")
                 self.post_log(f"[$error]{g.title}: {e}[/]")
+        if stale:
+            for g in built_games:
+                self._set_status(g.key, "failed")
+                self.post_log(f"[$error]{g.title}: not installed; another game's preview changed[/]")
+            plans = []
+        if plans:
+            try:
+                if session is not None:
+                    session.restrict_to_rebuilt_changes([c for plan in plans if not plan.empty
+                                                        for c in plan.launch_changes])
+                results = execute_plans(self.ctx, plans, approved=approved, log=True)
+            except Exception as e:
+                self.post_log(f"[$error]install failed: {e}[/]")
+                results = [False for _ in plans]
+            for g, ok in zip(built_games, results):
+                self._set_status(g.key, "installed" if ok else "failed")
+                self.post_log(f"[$success]installed[/] {g.title}" if ok else f"[$error]{g.title}: not installed[/]")
         self.post_progress(n, n)
         self.selected.clear()
         self.install_requests = {}  # the operation is complete; do not carry its GPU pick forward
@@ -963,15 +1016,27 @@ class XemfgApp(App):
             self.post_log(f"[$error]{e}[/]")
             return
         report = self.plan_report(plan)
+        consent, label, session = self.consent_for([plan])
+        if consent:
+            report.append(self.styled("\n" + consent + "\n", "warning"))
         if plan.empty:
             self.call_from_thread(self.push_screen, PlanScreen(title, report, ""))
             return
 
         def after(ok):
             if ok:
-                self.execute_plan(plan)
+                self.execute_plan(plan, approve_launch=bool(consent), session=session)
 
-        self.call_from_thread(self.push_screen, PlanScreen(title, report), after)
+        self.call_from_thread(self.push_screen, PlanScreen(title, report, label), after)
+
+    def consent_for(self, plans: list[Plan]) -> tuple[str, str, object | None]:
+        """Bind one operation session to the previewed plans; keep it for execution."""
+        from ..core.ops.run import launch_consent_text, launcher_consent_session
+
+        session = launcher_consent_session(self.ctx, plans)
+        if session is None or not session.needs_close():
+            return "", "Apply", session
+        return launch_consent_text(plans), "Close launcher and apply", session
 
     def plan_report(self, plan: Plan) -> Text:
         report = Text(overflow="fold")
@@ -994,9 +1059,15 @@ class XemfgApp(App):
         return report
 
     @work(thread=True, group="op")
-    def execute_plan(self, plan: Plan) -> None:
+    def execute_plan(self, plan: Plan, approve_launch: bool = True, session=None) -> None:
+        from ..core.ops.run import execute_plans
+
+        if session is not None and plan.launch_changes:
+            plan.launcher_session = session
         try:
-            plan.execute(plan.base / ".xemfg" if plan.base and (plan.base / ".xemfg").exists() else None)
+            executed = execute_plans(self.ctx, [plan], approved=approve_launch, log=False)
+            if not executed or not executed[0]:
+                raise RuntimeError("operation did not run")
             self.post_log(f"[$success]done:[/] {plan.title}")
         except Exception as e:
             self.post_log(f"[$error]{plan.title}: {e}[/]")
@@ -1057,6 +1128,7 @@ class XemfgApp(App):
             self.post_log(f"[$warning]manifest refresh failed ({e}); using the local manifest[/]")
         preps, notes = [], []
         picked = GpuChoice()  # one update operation: reuse the GPU pick across every game's preview
+        planned = []
         for e in self.ctx.registry.active():
             g = self.ctx.library().by_key(e.key)
             if g is None:
@@ -1069,27 +1141,74 @@ class XemfgApp(App):
             notes += [f"{e.title}: {x}" for x in up.skipped]
             if up.prep is not None:
                 preps.append(up.prep)
+                planned.append(up)
         for n in notes:
             self.post_log(n)
         if not preps:
             self.post_log("every install is on the newest versions (pinned components left alone)")
             return
+        from ..core.ops.run import launch_approval
+
+        approvals = {up.game.key: launch_approval(up.prep.plan) for up in planned}
         text = "\n\n".join(p.plan.render() for p in preps)
+        consent, label, session = self.consent_for([p.plan for p in preps])
+        if consent:
+            text += "\n\n" + consent
 
         def after(ok):
             if ok:
-                self.run_plans([p.plan for p in preps])
+                self.run_update([up.game for up in planned], picked, approvals, session, bool(consent))
 
-        self.call_from_thread(self.push_screen, PlanScreen(f"Update {len(preps)} install(s)?", text), after)
+        self.call_from_thread(self.push_screen, PlanScreen(f"Update {len(preps)} install(s)?", text, label), after)
 
     @work(thread=True, group="op")
-    def run_plans(self, plans: list[Plan]) -> None:
-        for p in plans:
+    def run_update(self, games: list[Game], picked: GpuChoice, approvals: dict, session, approved: bool) -> None:
+        from ..core.ops.components import plan_update
+        from ..core.ops.run import execute_plans, launch_approval
+
+        n = len(games)
+        plans, built_games = [], []
+        stale = False
+        for i, g in enumerate(games):
+            self.post_progress(i, n)
             try:
-                p.execute()
-                self.post_log(f"[$success]done:[/] {p.title}")
+                up = plan_update(self.ctx, g, gpu_choice=picked)
             except Exception as e:
-                self.post_log(f"[$error]{p.title}: {e}[/]")
+                self.post_log(f"[$error]{g.title}: {e}[/]")
+                continue
+            if up.prep is None:
+                if approvals.get(g.key):
+                    stale = True
+                    self.post_log(f"[$error]{g.title}: launch options changed since the preview; "
+                                  "nothing was written[/]")
+                else:
+                    self.post_log(f"[$success]{g.title}: already up to date[/]")
+                continue
+            if approvals.get(g.key) != launch_approval(up.prep.plan):
+                stale = True
+                self.post_log(f"[$error]{g.title}: launch options changed since the preview; "
+                              "nothing was written[/]")
+                continue
+            if session is not None and up.prep.plan.launch_changes:
+                up.prep.plan.launcher_session = session
+            plans.append(up.prep.plan)
+            built_games.append(g)
+        if stale:
+            for g in built_games:
+                self.post_log(f"[$error]{g.title}: not updated; another game's preview changed[/]")
+            plans = []
+        if plans:
+            try:
+                if session is not None:
+                    session.restrict_to_rebuilt_changes([c for plan in plans if not plan.empty
+                                                        for c in plan.launch_changes])
+                results = execute_plans(self.ctx, plans, approved=approved, log=True)
+            except Exception as e:
+                self.post_log(f"[$error]update failed: {e}[/]")
+                results = [False for _ in plans]
+            for g, ok in zip(built_games, results):
+                self.post_log(f"[$success]updated[/] {g.title}" if ok else f"[$error]{g.title}: not updated[/]")
+        self.post_progress(n, n)
         self.load_library()
         self.quiet_check()
 

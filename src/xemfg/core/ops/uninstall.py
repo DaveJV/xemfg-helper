@@ -1,11 +1,12 @@
 """Exact removal from state: only files xemfg added or replaced are touched."""
 from __future__ import annotations
 
+import copy
+
 from .. import ini as ini_mod
 from .. import iniownership
 from .. import launchopts as lo
 from ..context import Context
-from ..launchers import faugus_writer, steam_writer
 from ..models import Game
 from ..plan import Plan, TextChange
 from ..state import STATE_DIR, GameState, now
@@ -14,7 +15,8 @@ from .common import OpError
 INI = "OptiScaler.ini"
 
 
-def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True) -> Plan:
+def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True, *,
+                    include_launch: bool = True, metadata: bool = True) -> Plan:
     exe_dir = game.exe.parent
     st = ctx.state(exe_dir)
     if st is None:
@@ -78,29 +80,48 @@ def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True) -> Pla
     for d in sorted(dirs, key=lambda p: -len(p.parts)):
         plan.rmdir(d)
 
-    _launch_removal(ctx, plan, game, st)
+    handled = _launch_removal(ctx, plan, game, st) if include_launch else False
+    if metadata and not handled and game.appid and ctx.registry.steam_queue.get(game.appid):
+        plan.warnings.append("legacy queued Steam launch options are kept for review; "
+                             "close Steam and run `xemfg launch-opts --apply-queued`")
 
-    def commit():
-        if mark_registry:
-            e = ctx.registry.get(game.key)
-            if e:
-                e.status, e.removed_at = "removed", now()
-            ctx.registry.steam_queue.pop(game.appid or "", None)
-            ctx.registry.save()
-
-    plan.after.append(commit)
+    if metadata and mark_registry:
+        # Journal the registry (including the legacy queue) with the removed files. A copy keeps
+        # the in-memory registry unchanged if execution or rollback fails.
+        snapshot = ctx.registry_snapshot_for(ctx.registry)
+        registry = copy.deepcopy(ctx.registry)
+        e = registry.get(game.key)
+        if e:
+            e.status, e.removed_at = "removed", now()
+        if handled and game.appid:
+            # only after this plan's verified launch write
+            registry.steam_queue.pop(game.appid, None)
+        elif game.appid and registry.steam_queue.get(game.appid):
+            plan.notes.append("kept the legacy queued Steam launch options for review")
+        staged = plan.stage_registry(registry, snapshot=snapshot)
+        staged.publish = lambda: ctx.publish_registry(registry, staged.data)
     return plan
 
 
-def _launch_removal(ctx: Context, plan: Plan, game: Game, st: GameState) -> None:
+def _launch_removal(ctx: Context, plan: Plan, game: Game, st: GameState) -> bool:
     from .apply import current_launch_text
+    from ..launchers.session import LauncherError, LauncherSession, LaunchChange, target_for
 
     ls = st.launch
     if not ls.target:
-        return
-    cur = current_launch_text(ctx, game) or ""
+        return False
+    try:
+        target = target_for(ctx, game, ls)
+    except LauncherError as e:
+        # A recorded launch change cannot be removed safely when its target is gone or changed:
+        # fail before deleting state/files instead of claiming a clean uninstall.
+        raise OpError(f"{game.title}: cannot resolve the recorded {ls.target} launch target: {e}") from None
+    if target is None:
+        raise OpError(f"{game.title}: cannot resolve the recorded {ls.target} launch target; "
+                      "nothing was removed. Refresh the game library or restore the launcher entry, then retry.")
+    cur = current_launch_text(ctx, game, ls) or ""
     env = {k: None for k in lo.xemfg_added_env(ls.env, ls.original)}
-    apply_fn = lo.faugus_apply if ls.target == "faugus" else lo.steam_apply
+    apply_fn = lo.faugus_apply if target.launcher == "faugus" else lo.steam_apply
     from .apply import changed_by_someone_else
 
     proxy = st.options.get("proxy", "")
@@ -112,31 +133,31 @@ def _launch_removal(ctx: Context, plan: Plan, game: Game, st: GameState) -> None
         if ls.had_override or taken_over:
             # the override was there before xemfg: leave it exactly as it is
             plan.notes.append(f"{ls.dll} was already overridden before xemfg; leaving that override")
-            new = apply_fn(cur, ls.dll, lo.override_mode(cur, ls.dll), env) if lo.override_mode(cur, ls.dll) \
-                else apply_fn(cur, ls.dll, None, env)
+            mode = lo.override_mode(cur, ls.dll)
+            new = apply_fn(cur, ls.dll, mode, env) if mode else apply_fn(cur, ls.dll, None, env)
         else:
             new = apply_fn(cur, ls.dll, None, env)
     except lo.LaunchOptsError as e:
         raise OpError(f"{game.title}: {e}") from None
     if new == cur:
-        return
+        return True
     plan.texts.append(TextChange(f"{ls.target.capitalize()} launch options", f"- {cur!r}\n+ {new!r}"))
-    if ls.target == "faugus":
-        plan.after.append(lambda: faugus_writer.write_launch_args(
-            ctx.library().faugus.games_json, game.gameid, new, ctx.paths.backups_dir))
-    elif ctx.steam_running():
-        plan.warnings.append(f"Steam is running: set the launch options to {new!r} yourself, "
-                             "or close Steam and run `xemfg launch-opts --apply-queued`")
+    plan.notes.append(
+        f"{target.display}: launch options are written only while it is closed; it is closed gracefully "
+        "and reopened once only if it was running. No game is started.")
 
-        def queue():
-            ctx.registry.steam_queue[game.appid] = {"options": new, "key": game.key, "title": game.title,
-                                                    "queued_at": now()}
-            ctx.registry.save()
+    def recompute(text: str) -> str:
+        if ls.had_override or taken_over:
+            mode = lo.override_mode(text, ls.dll)
+            return apply_fn(text, ls.dll, mode, env) if mode else apply_fn(text, ls.dll, None, env)
+        return apply_fn(text, ls.dll, None, env)
 
-        plan.after.append(queue)
-    else:
-        cfgs = ctx.library().steam.userdata_configs()
-        plan.after.append(lambda: steam_writer.write_launch_options(cfgs[0], game.appid, new, ctx.paths.backups_dir))
+    change = LaunchChange(
+        target=target, label=f"{ls.target.capitalize()} launch options", observed=cur, proposed=new,
+        apply_fn=recompute, watch_dll=ls.dll, watch_env=tuple(env))
+    plan.launch_changes = [change]
+    plan.launcher_session = LauncherSession(ctx, [change])
+    return True
 
 
 def uninstall(ctx: Context, game: Game, dry_run=False, yes=False) -> bool:

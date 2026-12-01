@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 
 def sha256_file(path: Path) -> str:
@@ -23,18 +25,28 @@ def sha256_or_none(path: Path) -> str | None:
         return None
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+def atomic_write_bytes(path: Path, data: bytes, *,
+                       before_replace: Callable[[], bool | None] | None = None,
+                       metadata_from: Path | None = None) -> None:
+    """Prepare the complete replacement, then check an optional guard immediately before rename.
+
+    This narrows the check/write window; it cannot serialize uncooperative external writers.
+    A false guard leaves the destination untouched.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        if path.exists():
+        if metadata_from is not None:
+            shutil.copystat(metadata_from, tmp)
+        elif path.exists():
             os.chmod(tmp, path.stat().st_mode & 0o7777)
+        if before_replace is not None and before_replace() is False:
+            return
         os.replace(tmp, path)
-    except BaseException:
+    finally:
         Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 def atomic_write_text(path: Path, text: str, newline: str | None = "") -> None:

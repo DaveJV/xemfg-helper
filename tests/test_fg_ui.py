@@ -162,9 +162,14 @@ def test_cli_install_accepts_dlssg_input(world, tmp_path, monkeypatch):
 # ------------------------------------------------------------------ TUI dispatch with an explicit stub
 
 def factory(world, fetcher):
-    return lambda ui: Context(world.paths, world.locations(), ui, lambda: fetcher,
-                              steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                              sysfs=default_sysfs(world))
+    def make(ui):
+        from fakes import fake_runtime
+
+        return Context(world.paths, world.locations(), ui, lambda: fetcher,
+                       steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
+                       sysfs=default_sysfs(world), **fake_runtime(world.tmp))
+
+    return make
 
 
 async def wait_for_screen(app, pilot, kind, tries=300):

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2 - 2026-11-30
+
+- Automatically close and reopen Steam or Faugus Launcher with confirmation when launch options need to change.
+- Improve launcher configuration safety, batch installs and updates, and repair and uninstall rollback.
+- Exclude FFmpeg and FFprobe from automatic game discovery.
+
 ## 0.3.1 - 2026-11-30
 
 - Show FSR4 DLL selection only for compatible AMD render GPUs, including hybrid systems.

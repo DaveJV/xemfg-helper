@@ -10,9 +10,9 @@ With the AppImage, put its full or relative path first, then the arguments. Quot
 
 ```sh
 cd ~/Downloads
-./xemfg-helper-0.3.1-x86_64.AppImage scan
-./xemfg-helper-0.3.1-x86_64.AppImage install ff16 --dry-run
-./xemfg-helper-0.3.1-x86_64.AppImage --help
+./xemfg-helper-0.3.2-x86_64.AppImage scan
+./xemfg-helper-0.3.2-x86_64.AppImage install ff16 --dry-run
+./xemfg-helper-0.3.2-x86_64.AppImage --help
 ```
 
 The AppImage runs directly from its path and bundles Python. Game archive extraction requires `bsdtar` or `7z` on the host.
@@ -21,7 +21,7 @@ The Arch package and pipx installations provide a command named `xemfg`, so the 
 
 Running `xemfg` with no command opens the TUI. Adding a command runs it without the TUI. `xemfg --help` lists the commands, and `xemfg <command> --help` lists that command's arguments and flags. Replace quoted placeholders such as '<version>' with the value for your setup.
 
-Game install and maintenance commands show a plan and ask for confirmation. Applying the Steam queue and changing metadata or settings can take effect immediately. `--dry-run` previews where the command supports it. `--yes` or `-y` skips confirmation for scripts; use an unambiguous game selector and resolve choices with flags in that case.
+Game install and maintenance commands show a plan and ask for confirmation. `--dry-run` previews where the command supports it. `--yes` or `-y` skips the ordinary confirmation for scripts; it never authorizes closing Steam or Faugus Launcher. Closing a running launcher always needs its own confirmation, and a noninteractive run that would need one stops with an actionable error. Use an unambiguous game selector and resolve choices with flags in that case.
 
 ## Select games and read state
 
@@ -53,7 +53,7 @@ xemfg diagnose ff16
 - `list` shows registered installs with health, set, FSR4 DLL, proxy, frame-generation input, and launcher. `list --all` also includes entries marked removed.
 - `status` adds detail for one game: the detected executable, runner and prefix, tier, current launcher text, FSR4 report, recorded components and options, a hash-match count with individual results for key or mismatched files, and health. The TUI **Status** dialog summarizes the findings.
 - `check` compares each installed component with the newest upstream versions and reports unverified combinations. It changes nothing. If upstream cannot be read, it says so and compares with the local manifest.
-- `doctor` checks active installs and prints findings with a suggested fix. It also reports queued Steam launch options and can point out where a missing game has moved. It writes nothing.
+- `doctor` checks active installs and prints findings with a suggested fix. It also reports legacy queued Steam launch options and can point out where a missing game has moved. It writes nothing.
 - `diagnose` checks the launcher settings and INI. When the game has an `RTXMFG-*.log`, it also reads the latest one and checks `OptiScaler.log` for errors and the game folder for recent crash dump filenames. It maps findings to fixes and writes nothing.
 
 ### Add custom directories
@@ -202,6 +202,8 @@ xemfg update ff16 --dry-run
 
 By default `update` refreshes the manifest first. `--dry-run`, `--to`, and `--no-refresh` skip that refresh. `--allow-unverified` accepts a component mix that upstream does not document; with `--yes` it is required for such a mix.
 
+`update --all` reviews one batch, asks once, and rebuilds each game before writing. A launcher named by the preview is closed and reopened at most once for the whole batch. If a rebuilt launch change no longer matches what the preview showed, nothing in the batch is written. A normal failure does not stop later games; losing launcher safety or an incomplete rollback stops the remaining games.
+
 A release that is not yet in the manifest can be resolved from upstream first. `check` prints the suggestion when it finds a newer nightly:
 
 ```sh
@@ -222,7 +224,7 @@ xemfg pin --all --component fsr4
 
 Pinning keeps a component at its current version. `update` skips it and `check` stops suggesting a newer one. Repeat `--component` for several components, or use `--all` for every install. Pinnable names are `nightly`, `optiscaler`, `mfgu`, and `fsr4`. Pinning is metadata only and changes no game file.
 
-The TUI **Updates** tab has **Check again** and **Update all** only. It does not offer per-component updates, a version target, manifest controls, or pin and unpin controls. It leaves pinned components alone, shows unverified combinations in the review, and points to the CLI pin command.
+The TUI **Updates** tab has **Check again** and **Update all** only. It does not offer per-component updates, a version target, manifest controls, or pin and unpin controls. It leaves pinned components alone, shows unverified combinations in the review, and points to the CLI pin command. **Update all** reviews one batch, rebuilds each plan before writing, and closes and reopens a named launcher at most once for the batch.
 
 ### Roll back
 
@@ -247,13 +249,14 @@ xemfg repair ff16 --reset-ini
 xemfg repair ff16 --clean
 xemfg repair ff16 --proxy winmm.dll
 xemfg repair --all
+xemfg repair --all --clean
 ```
 
 Ordinary repair restores managed files, the INI keys xemfg owns, and launch options to the recorded set. It keeps the current component versions. Use it for missing files or drifted keys.
 
-`--reset-ini` backs up `OptiScaler.ini`, rebuilds it from the paired nightly's template, writes xemfg's keys again, and resets the scoped spoof ownership records. Other INI edits are replaced by the template. `--clean` removes the managed install, then installs again with the recorded options using the latest versions in the local manifest. Its dry run shows the removal plan only. Reset and clean repair require a supported frame-generation input. If the live value is unsupported, choose a supported input with `fg-input set` first.
+`--reset-ini` backs up `OptiScaler.ini`, rebuilds it from the paired nightly's template, writes xemfg's keys again, and resets the scoped spoof ownership records. Other INI edits are replaced by the template. `--clean` removes the managed install, then installs again with the recorded options using the latest versions in the local manifest. Its dry run shows the removal plan, plus the net launch-option change when one is needed. Reset and clean repair require a supported frame-generation input. If the live value is unsupported, choose a supported input with `fg-input set` first.
 
-`--proxy` moves OptiScaler to the named loader when another mod has taken the old name. `--all` repairs every install. [Troubleshooting](troubleshooting.md#recover-in-order) explains when to use each step.
+`--proxy` moves OptiScaler to the named loader when another mod has taken the old name. `--all` repairs every install. `repair --all --clean` reviews the batch and remembers each game's net launch change, then closes a launcher at most once and reopens it at most once. Each game is restored and reinstalled separately; a later failure does not undo an earlier game. Loss of launcher safety or an incomplete rollback stops the remaining games, and an incomplete rollback leaves the launcher closed. [Troubleshooting](troubleshooting.md#recover-in-order) explains when to use each step.
 
 The TUI **Installed** tab has **Repair** for the highlighted game and the ordinary repair only. It has no repair-all, reset-INI, clean repair, or proxy repair control.
 
@@ -279,21 +282,17 @@ xemfg launch-opts '<game>'
 
 `launch-opts` prints the Faugus lines and the Steam `%command%` form. For a game found only in a custom directory, there may be no launcher entry to edit; use the printed environment assignments with your usual game command in your launcher or script. The Steam form ends with Steam's `%command%` placeholder.
 
-Close Steam and Faugus Launcher before installing, updating, or uninstalling when possible. With Steam closed, XeMFG Helper writes the launch options directly to Steam's user configuration with a backup. If Steam is running, it queues the change because Steam rewrites that file on exit. An open Faugus Launcher may overwrite `games.json`, so reopen it after setup to read the updated entry. `xemfg doctor` reports the queue. Close Steam, then apply it:
+Install, update, repair, rollback, swap, and uninstall write launch options themselves. If Steam or Faugus Launcher is running and owns the config, the preview names it and asks separately before closing it. XeMFG Helper then closes it gracefully, waits for it to exit, re-reads the config, applies the change and reopens it once. It never starts a game or terminates one. If a game is known to be running, close it first and retry. A Flatpak launcher or an instance without a verified graceful close is left alone and the command stops with the manual path.
+
+### Legacy queued entries
+
+Versions 0.3.0 and 0.3.1 could leave a queued Steam launch-option entry when Steam was open. Normal repair can reconstruct that change from the installed state and replace the entry. To recover a remaining entry directly, close Steam and run:
 
 ```sh
 xemfg launch-opts --apply-queued
 ```
 
-With the AppImage, run this from the directory containing it:
-
-```sh
-./xemfg-helper-0.3.1-x86_64.AppImage launch-opts --apply-queued
-```
-
-Apply the queue after Steam closes. If the queue is empty and the override is missing, use the replacement line from the install plan if you still have it. Otherwise, use `launch-opts` to look up the required override and merge it into the game's existing Steam launch options. The printed line contains the helper's settings only, so keep existing unrelated arguments and remove any `PROTON_USE_OPTISCALER` assignment.
-
-The TUI **Cleanup** tab's **Doctor** reports the queue and points to the command. Run it with your AppImage path if you use the AppImage.
+The command reconstructs the managed change from the installed state instead of replaying stale queued text, shows the pinned account and the exact new text, and rechecks that Steam is still closed before each write. It clears each entry only after the written value verifies; ambiguous, orphaned, removed, or unreadable entries stay in the registry for review. `xemfg doctor` reports remaining entries. With the AppImage, use the AppImage path in place of `xemfg`.
 
 ## Uninstall and adopt
 
@@ -304,9 +303,7 @@ xemfg adopt ff16 --dry-run
 xemfg adopt ff16
 ```
 
-Uninstall removes managed files that xemfg added and restores replaced files from available backups. It deletes an INI recorded as created by xemfg. For an existing INI it restores recorded previous values and undoes scoped spoof changes where it still owns them. Ordinary keys that had no previous value can remain. Uninstall removes the game's `.xemfg` state, backups, and journals, cleans up managed launch changes, and marks the registry entry removed. Managed DLLs changed by another mod or a game update are left in place, and a missing backup leaves the current file.
-
-Close Steam before uninstalling so xemfg can write the launch-option changes. At this revision, the uninstall plan can tell you to apply a queued change, but its final registry cleanup removes that game's queued entry. If you already uninstalled with Steam open, use the replacement text from the plan to update the launch options manually. `xemfg list --all` shows removed entries, and `xemfg prune` can drop an entry after its folder is gone.
+Uninstall removes managed files that xemfg added and restores replaced files from available backups. It deletes an INI recorded as created by xemfg. For an existing INI it restores recorded previous values and undoes scoped spoof changes where it still owns them. Ordinary keys that had no previous value can remain. Uninstall removes the game's `.xemfg` state, backups, and journals, cleans up managed launch changes, and marks the registry entry removed. Managed DLLs changed by another mod or a game update are left in place, and a missing backup leaves the current file. If Steam or Faugus Launcher is running, uninstall asks before closing it and reopens it once afterwards. If the game has no managed launch change, a legacy queued entry is kept for review instead of being dropped. `xemfg list --all` shows removed entries, and `xemfg prune` can drop an entry after its folder is gone.
 
 `adopt` takes over an existing OptiScaler setup that matches a known set, such as one made by `xemfg-linux.sh`. At adoption it writes only `.xemfg/state.json` and the registry. A later uninstall can remove the adopted files, including `OptiScaler.ini` if adoption found no earlier INI backup. Save any configuration you want to keep before uninstalling. Adoption requires an existing INI and refuses a setup that is already managed or whose files do not match a known set. `status` suggests adoption when the unmanaged files match a known set. The TUI has no adoption button.
 

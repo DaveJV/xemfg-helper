@@ -1,6 +1,7 @@
 """Build plans that bring a game to a set: install, reinstall, update, rollback, repair."""
 from __future__ import annotations
 
+import copy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from ..backends.xemfg import UPSCALER_DLL
 from ..context import Context
 from ..fsutil import sha256_file, sha256_or_none
 from ..launchers import faugus_writer, steam_writer
+from ..launchers.session import LaunchChange, LauncherSession, target_for
 from .. import fsr4, fsr4choice
 from ..gpu import PROFILES, GpuChoice, Profile
 from ..manifest import FILE_COMPONENTS
@@ -19,7 +21,7 @@ from ..models import Game, Tier
 from ..mods import KIND_LABELS, cyboman_build
 from ..plan import Plan, TextChange
 from ..platform import dll_override_name
-from ..registry import Entry
+from ..registry import Entry, Registry
 from ..state import STATE_DIR, GameState, IniState, LaunchState, ManagedFile, now
 from .common import (ConflictError, OpError, conflict_message, free_proxies, proxy_owner, require_exe,
                      taken_proxies)
@@ -461,7 +463,8 @@ def preflight_clean_repair(ctx: Context, game: Game, req: Request) -> Request:
 
 
 
-def build(ctx: Context, game: Game, req: Request, dry_run: bool = False) -> Prepared:
+def build(ctx: Context, game: Game, req: Request, dry_run: bool = False, *,
+          launch_pin: LaunchState | None = None) -> Prepared:
     exe_dir = require_exe(game)
     inputs = prepare_inputs(ctx, game, req)
     state, backend, report = inputs.state, inputs.backend, inputs.report
@@ -600,23 +603,52 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False) -> Prep
               existing_setup=bool(report.optiscaler_proxy), fg=inputs.fg)
 
     # ---- launch options
-    _plan_launch(ctx, plan, game, state, new_state, opts, backend)
+    _plan_launch(ctx, plan, game, state, new_state, opts, backend, launch_pin=launch_pin)
 
-    # ---- state + registry, after the files
+    # ---- state + registry: one journal with the files and launch config
     new_state.history = (state.history if state else []) + [
         {"set": set_id, "at": now(), "action": req.mode,
          "components": history_versions(new_state.components)}]
-
-    def commit():
-        new_state.save(exe_dir)
-        _register(ctx, game, new_state)
-        _keep_in_store(ctx, game, exe_dir, new_state)
-
-    plan.after.append(commit)
+    plan.stage_state(new_state, exe_dir)
+    # Mutate a copy so a failed execution cannot leave ctx.registry claiming the install.
+    base_registry = ctx.registry
+    base_snapshot = ctx.registry_snapshot_for(base_registry)
+    registry = _register(ctx, game, new_state, registry=copy.deepcopy(base_registry))
+    staged_registry = plan.stage_registry(registry, snapshot=base_snapshot)
+    published = {"registry": registry}
     picked_slot = req.gpu_choice.slot
-    if picked_slot and ctx.config.gpu != picked_slot:
-        # captured from this operation's Request: a later operation cannot leak a stale pick into this plan
-        plan.after.append(lambda slot=picked_slot: ctx.persist_gpu_choice(slot))
+
+    def refresh() -> None:
+        # A batch stages every plan against the same registry. Once an earlier plan published
+        # its entry, merge this game into that exact snapshot. Any other bytes on disk are an
+        # external edit and must not be overwritten.
+        if ctx.registry is base_registry:
+            return
+        snapshot = ctx.registry_snapshot_for(ctx.registry)
+        merged = _register(ctx, game, new_state, registry=copy.deepcopy(ctx.registry))
+        regenerated = merged.staged_save(snapshot=snapshot)
+        plan.refresh_staged(staged_registry, data=regenerated.data, snapshot=snapshot,
+                            backup_path=regenerated.backup_path, backup_data=regenerated.backup_data)
+        published["registry"] = merged
+
+    staged_registry.refresh = refresh
+
+    def publish() -> None:
+        ctx.publish_registry(published["registry"], staged_registry.data)
+        try:
+            _keep_in_store(ctx, game, exe_dir, new_state)
+        except Exception as e:  # cache bookkeeping never invalidates a committed game operation
+            ctx.ui.warn(f"could not keep a copy of the FSR4 DLLs in the store: {e}")
+        if picked_slot and ctx.config.gpu != picked_slot:
+            # captured from this operation's Request: a later operation cannot leak a stale pick
+            old_gpu = ctx.config.gpu
+            try:
+                ctx.persist_gpu_choice(picked_slot)
+            except Exception as e:  # a preference write is bookkeeping, not part of the game transaction
+                ctx.config.gpu = old_gpu
+                ctx.ui.warn(f"could not save the GPU choice: {e}")
+
+    staged_registry.publish = publish
     return Prepared(game, plan, opts, set_id, versions=versions, unverified=unverified)
 
 
@@ -752,7 +784,7 @@ def _keep_in_store(ctx: Context, game: Game, exe_dir: Path, st: GameState) -> No
             ctx.store.put(exe_dir / rel, {"kind": fsr.get("kind"), "version": fsr.get("version"),
                                           "variant": fsr.get("variant"), "family": fsr.get("family"),
                                           "api": "vk" if rel.endswith("_vk.dll") else "dx12", "games": [game.key]})
-        except OSError as e:
+        except Exception as e:
             ctx.ui.warn(f"could not keep a copy of {rel} in the DLL store: {e}")
 
 
@@ -1020,93 +1052,82 @@ def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, bac
         plan.texts.append(TextChange(INI, diff))
 
 
-def current_launch_text(ctx: Context, game: Game) -> str | None:
-    lib = ctx.library()
-    if game.launch_target == "faugus" and lib.faugus:
-        return faugus_writer.read_launch_args(lib.faugus.games_json, game.gameid)
-    if game.launch_target == "steam" and lib.steam:
-        cfgs = lib.steam.userdata_configs()
-        return steam_writer.read_launch_options(cfgs[0], game.appid) if cfgs else None
-    return None
+def current_launch_text(ctx: Context, game: Game, launch=None) -> str | None:
+    target = target_for(ctx, game, launch)
+    if target is None:
+        return None
+    if target.launcher == "faugus":
+        return faugus_writer.read_launch_args(target.config, target.gameid or "")
+    return steam_writer.read_launch_options(target.config, target.appid or "")
 
 
-def _plan_launch(ctx: Context, plan: Plan, game: Game, state, new_state: GameState, opts: Options, backend) -> None:
+def _plan_launch(ctx: Context, plan: Plan, game: Game, state, new_state: GameState, opts: Options,
+                 backend, *, launch_pin: LaunchState | None = None) -> None:
     dll = dll_override_name(opts.proxy)
     env = backend.launch_env(opts)
-    old = state.launch if state else LaunchState()
+    old = state.launch if state else (launch_pin or LaunchState())
     # only what xemfg added itself; a variable that was there before the install is the user's
     remove_env = {k: None for k in lo.xemfg_added_env(old.env, old.original) if k not in env}
     remove_env["PROTON_USE_OPTISCALER"] = None
-    target = game.launch_target
-    current = current_launch_text(ctx, game) if target else None
-    ls = LaunchState(target=target, dll=dll, env=env, had_override=old.had_override,
-                     original=old.original, queued=False)
-    if state is None:
-        ls.had_override = bool(current and lo.override_mode(current, dll))
-        ls.original = current
+    target = target_for(ctx, game, old if (state or launch_pin) else None)
     if target is None:
+        ls = LaunchState(target=None, dll=dll, env=env, had_override=old.had_override,
+                         original=old.original, queued=False)
         lines, steam_form = lo.display_lines(dll, env)
         plan.notes.append("no launcher entry to write; add these launch options yourself: " + steam_form)
         new_state.launch = ls
         return
+    current = current_launch_text(ctx, game, old if (state or launch_pin) else None)
+    ls = LaunchState(target=target.launcher, dll=dll, env=env, had_override=old.had_override,
+                     original=old.original, queued=False, account=target.account,
+                     entry_path=target.entry_path, entry_prefix=target.entry_prefix,
+                     variant=target.variant)
+    if state is None and launch_pin is None:
+        ls.had_override = bool(current and lo.override_mode(current, dll))
+        ls.original = current
     cur = current or ""
-    if target == "faugus":
+    remove_old = bool(old.dll and old.dll != dll and not old.had_override
+                      and not _old_proxy_foreign(state, game))
+    apply_fn = lo.faugus_apply if target.launcher == "faugus" else lo.steam_apply
+    try:
         new = cur
-        try:
-            if old.dll and old.dll != dll and not old.had_override and not _old_proxy_foreign(state, game):
-                new = lo.faugus_apply(new, old.dll, None)
-            new = lo.faugus_apply(new, dll, "n,b", {**env, **remove_env})
-        except lo.LaunchOptsError as e:
-            raise OpError(f"{game.title}: {e}") from None
-    else:
-        new = cur
-        if old.dll and old.dll != dll and not old.had_override and not _old_proxy_foreign(state, game):
-            new = lo.steam_apply(new, old.dll, None)
-        new = lo.steam_apply(new, dll, "n,b", {**env, **remove_env})
+        if remove_old:
+            new = apply_fn(new, old.dll, None)
+        new = apply_fn(new, dll, "n,b", {**env, **remove_env})
+    except lo.LaunchOptsError as e:
+        raise OpError(f"{game.title}: {e}") from None
     ls.written = new
     new_state.launch = ls
+    plan.notes.append(
+        f"{target.display}: launch options are written only while it is closed; it is closed gracefully "
+        "and reopened once only if it was running. No game is started.")
     if new == cur:
         return
-    label = "Faugus launch options" if target == "faugus" else "Steam launch options"
-    if target == "faugus" and game.source.value == "faugus-prefix":
+
+    def recompute(text: str) -> str:
+        out = text
+        if remove_old:
+            out = apply_fn(out, old.dll, None)
+        return apply_fn(out, dll, "n,b", {**env, **remove_env})
+
+    def mark_written(written: str) -> None:
+        ls.written = written
+
+    label = "Faugus launch options" if target.launcher == "faugus" else "Steam launch options"
+    if target.launcher == "faugus" and game.source.value == "faugus-prefix":
         plan.warnings.append(f"launch options go on the '{game.gameid}' entry that launches this prefix")
     plan.texts.append(TextChange(label, f"- {cur!r}\n+ {new!r}"))
-    if target == "faugus":
-        if ctx.faugus_running():
-            plan.warnings.append("Faugus Launcher is running; close it before launching the game, "
-                                 "or it may overwrite games.json")
-
-        def write_faugus():
-            faugus_writer.write_launch_args(ctx.library().faugus.games_json, game.gameid, new, ctx.paths.backups_dir)
-
-        plan.after.append(write_faugus)
-    else:
-        steam = ctx.library().steam
-        if ctx.steam_running():
-            ls.queued = True
-            plan.warnings.append("Steam is running: launch options are queued; close Steam and run "
-                                 "`xemfg launch-opts --apply-queued`, or paste: " + new)
-
-            def queue():
-                ctx.registry.steam_queue[game.appid] = {"options": new, "key": game.key, "title": game.title,
-                                                        "queued_at": now()}
-                ctx.registry.save()
-
-            plan.after.append(queue)
-        else:
-            def write_steam():
-                cfgs = steam.userdata_configs()
-                if not cfgs:
-                    raise OpError("no Steam user config (userdata/*/config/localconfig.vdf) found")
-                steam_writer.write_launch_options(cfgs[0], game.appid, new, ctx.paths.backups_dir)
-                ctx.registry.steam_queue.pop(game.appid, None)
-                ctx.registry.save()
-
-            plan.after.append(write_steam)
+    change = LaunchChange(
+        target=target, label=label, observed=cur, proposed=new, apply_fn=recompute,
+        watch_dlls=tuple(d for d in (dll, old.dll if remove_old else "") if d),
+        watch_env=tuple({*env, *remove_env}), on_written=mark_written)
+    plan.launch_changes = [change]
+    plan.launcher_session = LauncherSession(ctx, [change])
 
 
-def _register(ctx: Context, game: Game, st: GameState) -> None:
-    reg = ctx.registry
+def _register(ctx: Context, game: Game, st: GameState, registry=None) -> Registry:
+    """Add or refresh this install's entry. Pass `registry` to mutate a copy instead of ctx.registry."""
+    reg = ctx.registry if registry is None else registry
     prev = reg.get(game.key)
     previous_sets = list(prev.previous_sets) if prev else []
     if prev and prev.set != st.set and prev.status == "installed":
@@ -1120,4 +1141,26 @@ def _register(ctx: Context, game: Game, st: GameState) -> None:
         updated_at=now(), adopted=st.adopted, components=st.components,
     )
     reg.entries[game.key] = e
-    reg.save()
+    q = reg.steam_queue.get(game.appid or "")
+    if q and _legacy_entry_spent(q.get("options", ""), st.launch):
+        # the verified launch write already carries this managed change; the legacy entry is spent
+        reg.steam_queue.pop(game.appid or "", None)
+    if registry is None:
+        reg.save()
+    return reg
+
+
+def _legacy_entry_spent(queued: str, launch: LaunchState) -> bool:
+    """True when the fresh managed launch change already supersedes a queued legacy text.
+
+    The queue from 0.3.0/0.3.1 may contain unrelated options from that moment; compare only
+    the DLL override and environment variables xemfg records as its own.
+    """
+    if launch.target != "steam" or not launch.dll:
+        return False
+    if lo.override_mode(queued, launch.dll) != "n,b":
+        return False
+    for key, value in launch.env.items():
+        if lo.env_value(queued, key) != value:
+            return False
+    return True

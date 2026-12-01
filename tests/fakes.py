@@ -6,6 +6,7 @@ import struct
 from pathlib import Path
 
 from xemfg.core import vdf
+from xemfg.core.launchers.control import ProcessInfo
 from xemfg.core.platform import LauncherLocations, Paths
 
 
@@ -193,3 +194,172 @@ class FakeFetcher:
         dest.write_bytes(v if isinstance(v, bytes) else v.encode())
         if progress:
             progress(len(v), len(v))
+
+
+class FakeClock:
+    """Monotonic clock whose `sleep` advances time, so bounded waits finish instantly."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+
+class FakeCommands:
+    """Command runner that records exact argv and simulates a launcher exiting/reopening."""
+
+    def __init__(self, processes=None, *, close_works=True):
+        self.processes = processes
+        self.close_works = close_works
+        self.calls: list[list[str]] = []
+        self.spawns: list[list[str]] = []
+        self.available_names = {"/usr/bin/steam", "/usr/bin/faugus-launcher", "gdbus"}
+
+    def available(self, name):
+        return name in self.available_names
+
+    def run(self, argv, timeout=None):
+        from xemfg.core.launchers.control import CommandResult
+
+        argv = list(argv)
+        self.calls.append(argv)
+        if not self.close_works and ("-shutdown" in argv or "Quit" in argv):
+            return CommandResult(tuple(argv), 0, "", "")
+        if self.processes is not None and (argv[1:2] == ["introspect"] or "org.freedesktop.DBus" in argv):
+            reply = self._dbus_reply(argv)
+            if reply is not None:
+                return reply
+        if self.processes is not None:
+            if argv[:2] == ["/usr/bin/steam", "-shutdown"]:
+                self.processes.remove_launcher("steam")
+            elif "io.github.Faugus.Tray.Quit" in argv:
+                self.processes.remove_launcher("faugus")
+            elif "org.gtk.Actions.Activate" in argv:
+                self.processes.remove_launcher("faugus")
+            elif argv == ["/usr/bin/steam"]:
+                self.processes.add_steam()
+            elif argv[0:1] == ["/usr/bin/faugus-launcher"]:
+                self.processes.add_faugus(tray_only="--hide" in argv)
+        return CommandResult(tuple(argv), 0, "", "")
+
+    def spawn(self, argv):
+        """Start a long-lived launcher and leave it running; mirrors the real non-killing spawn."""
+        from xemfg.core.launchers.control import CommandResult
+
+        argv = list(argv)
+        self.calls.append(argv)
+        self.spawns.append(argv)
+        if self.processes is not None:
+            if argv == ["/usr/bin/steam"]:
+                self.processes.add_steam()
+            elif argv[0:1] == ["/usr/bin/faugus-launcher"]:
+                self.processes.add_faugus(tray_only="--hide" in argv)
+        return CommandResult(tuple(argv), 0, "", "")
+
+    def _dbus_reply(self, argv):
+        """A minimal session bus: unique owners, process IDs, introspection and actions."""
+        from xemfg.core.launchers.control import CommandResult, faugus_process_kind
+        from xemfg.core.launchers.session import APP_DEST, TRAY_DEST
+
+        procs = self.processes.procs if self.processes is not None else []
+        method = argv[argv.index("--method") + 1] if "--method" in argv else ""
+        if method == "org.freedesktop.DBus.GetNameOwner":
+            name = argv[-1]
+            wanted = "tray" if name == TRAY_DEST else "ui" if name == APP_DEST else None
+            hit = next((p for p in procs if faugus_process_kind(list(p.argv)) == wanted), None)
+            if hit is None:
+                return CommandResult(tuple(argv), 1, "", f"no owner for {name}")
+            return CommandResult(tuple(argv), 0, f"(':1.{hit.pid}',)\n", "")
+        if method == "org.freedesktop.DBus.GetConnectionUnixProcessID":
+            unique = argv[-1]
+            pid = int(unique.rsplit(".", 1)[1]) if "." in unique else 0
+            return CommandResult(tuple(argv), 0, f"(uint32 {pid},)\n", "")
+        if method and method.startswith("org.freedesktop.DBus.Introspect"):
+            return CommandResult(tuple(argv), 1, "", "not a real introspect call")
+        if argv[1:2] == ["introspect"]:
+            unique = argv[argv.index("--dest") + 1] if "--dest" in argv else ""
+            pid = int(unique.rsplit(".", 1)[1]) if "." in unique else 0
+            kind = next((faugus_process_kind(list(p.argv)) for p in procs if p.pid == pid), None)
+            if kind is None:
+                return CommandResult(tuple(argv), 1, "", "no such bus name")
+            body = ("org.freedesktop.DBus.Introspectable" if kind else "")
+            if kind == "tray":
+                body += "\ninterface io.github.Faugus.Tray {\n  Quit();\n}"
+            else:
+                body += "\ninterface org.gtk.Actions {\n  Activate(s, av, a{sv});\n}"
+            return CommandResult(tuple(argv), 0, body + "\n", "")
+        if method == "org.gtk.Actions.Describe":
+            return CommandResult(tuple(argv), 0, "(true, @av [], @a{sv} {})\n", "")
+        return None
+
+    def opened(self):
+        return [c for c in self.calls if c in (["/usr/bin/steam"], ["/usr/bin/faugus-launcher"],
+                                               ["/usr/bin/faugus-launcher", "--hide"])]
+
+
+class FakeProcessTable:
+    """In-memory /proc replacement. Tests add only the processes they mean."""
+
+    def __init__(self, tmp: Path | None = None):
+        self.uid = 1234
+        self.session = 42
+        self._next = 5000
+        self.procs = []
+        self.tmp = tmp
+
+    def list(self):
+        return list(self.procs)
+
+    def current_uid(self):
+        return self.uid
+
+    def session_id(self):
+        return self.session
+
+    def add(self, argv, *, uid=None, session=None, exe=None, cwd=None, flatpak=False):
+        self._next += 1
+        self.procs.append(ProcessInfo(self._next, self.uid if uid is None else uid, 1,
+                                      tuple(str(a) for a in argv), "", self.session if session is None else session,
+                                      str(exe) if exe else None, str(cwd) if cwd else None, flatpak))
+        return self.procs[-1]
+
+    def add_steam(self, *, flatpak=False, exe=None):
+        p = self.add(["/usr/bin/steam"], exe=exe or ("/usr/bin/steam" if not flatpak else
+                                                     "/home/u/.var/app/com.valvesoftware.Steam/steam"),
+                     flatpak=flatpak)
+        return p
+
+    def add_faugus(self, *, tray_only=False, flatpak=False, exe=None):
+        base = "/usr/bin/python3"
+        exe = exe or ("/usr/bin/python3" if not flatpak else
+                      "/home/u/.var/app/io.github.Faugus.faugus-launcher/python3")
+        tray = self.add([base, "-m", "faugus.tray_only"], exe=exe, flatpak=flatpak)
+        ui = None if tray_only else self.add([base, "-m", "faugus.launcher", "--ui-child"], exe=exe,
+                                             flatpak=flatpak)
+        return tray, ui
+
+    def add_runner(self, exe=None, cwd=None):
+        return self.add(["/usr/bin/python3", "-m", "faugus.runner", "--game", "g"], exe=exe, cwd=cwd)
+
+    def remove_launcher(self, launcher):
+        if launcher == "steam":
+            self.procs = [p for p in self.procs if not any(Path(a).name in ("steam", "steam.sh", "steamwebhelper")
+                                                           for a in p.argv[:2])]
+        else:
+            from xemfg.core.launchers.faugus_writer import faugus_process_kind
+
+            self.procs = [p for p in self.procs
+                          if faugus_process_kind(list(p.argv)) not in ("tray", "ui")]
+
+    def remove(self, proc):
+        self.procs = [p for p in self.procs if p.pid != proc.pid]
+
+
+def fake_runtime(tmp: Path | None = None):
+    """Processes, commands and clock for a Context that must never touch the live session."""
+    procs = FakeProcessTable(tmp)
+    return {"processes": procs, "commands": FakeCommands(procs), "clock": FakeClock()}

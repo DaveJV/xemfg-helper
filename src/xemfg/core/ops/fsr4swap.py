@@ -12,7 +12,7 @@ from ..models import Game
 from ..plan import Plan
 from . import apply
 from .common import OpError, require_exe
-from .run import run_plan
+from .run import approval_matches, run_plan, run_plans
 
 
 def options_for(ctx: Context, game: Game, for_install: bool = False,
@@ -103,13 +103,25 @@ def swap(ctx: Context, games: list[Game], choice: str, replace_kept=False, dry_r
         return out + [SwapResult(p.game, True, "dry run") for p in preps]
     if not yes and not ctx.ui.confirm(f"Change the FSR4 DLL in {len(preps)} game(s)?"):
         return out + [SwapResult(p.game, False, "cancelled") for p in preps]
+    fresh_plans, fresh_games, stale = [], [], []
     for p in preps:
         try:
             fresh = build_swap(ctx, p.game, choice, replace_kept, gpu_choice=picked)  # against the filled cache
-            fresh.plan.execute()
-            out.append(SwapResult(p.game, True, "done"))
+            if not approval_matches(p.plan, fresh.plan):
+                stale.append(p.game)
+                continue
+            fresh_plans.append(fresh.plan)
+            fresh_games.append(p.game)
         except Exception as e:
             out.append(SwapResult(p.game, False, str(e)))
+    if stale:
+        out += [SwapResult(g, False, "launch options changed since the preview; nothing was written")
+                for g in stale]
+        out += [SwapResult(g, False, "not run: another game's preview changed") for g in fresh_games]
+        return out
+    executed = run_plans(ctx, fresh_plans, yes=True, generic_confirmed=True, log=False)
+    for g, ok in zip(fresh_games, executed):
+        out.append(SwapResult(g, ok, "done" if ok else "failed"))
     return out
 
 

@@ -25,8 +25,11 @@ UPSCALER = "OptiScaler/amd_fidelityfx_upscaler_dx12.dll"
 
 def factory(world, fetcher, **config):
     def make(ui):
+        from fakes import fake_runtime
+
         ctx = Context(world.paths, world.locations(), ui, lambda: fetcher,
-                      steam_running_fn=lambda: False, faugus_running_fn=lambda: False, sysfs=default_sysfs(world))
+                      steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
+                      sysfs=default_sysfs(world), **fake_runtime(world.tmp))
         for key, value in config.items():
             setattr(ctx.config, key, value)
         return ctx

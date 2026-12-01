@@ -4,13 +4,49 @@ from xemfg.core.plan import Plan, TextChange
 from xemfg.core.state import GameState
 from xemfg.tui.app import CustomDirectoriesScreen, PickScreen, PlanScreen, XemfgApp
 
-from fakes import TIER_FILES, make_pe
-from fakeset import default_sysfs, setup_sets
+from fakes import FakeClock, FakeCommands, FakeProcessTable, TIER_FILES, make_pe
+from fakeset import default_sysfs, make_ctx, setup_sets
 
 
 def factory(world, fetcher):
-    return lambda ui: Context(world.paths, world.locations(), ui, lambda: fetcher,
-                              steam_running_fn=lambda: False, faugus_running_fn=lambda: False, sysfs=default_sysfs(world))
+    def make(ui):
+        from fakes import fake_runtime
+
+        return Context(world.paths, world.locations(), ui, lambda: fetcher,
+                       steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
+                       sysfs=default_sysfs(world), **fake_runtime(world.tmp))
+
+    return make
+
+
+def launcher_factory(world, fetcher, procs, commands):
+    def make(ui):
+        return Context(world.paths, world.locations(), ui, lambda: fetcher,
+                       steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
+                       sysfs=default_sysfs(world), processes=procs, commands=commands,
+                       clock=FakeClock())
+
+    return make
+
+
+async def wait_for_plan_titled(app, pilot, needle, tries=400):
+    for _ in range(tries):
+        await pilot.pause(0.02)
+        if isinstance(app.screen, PlanScreen) and needle in app.screen.title_text:
+            return app.screen
+    raise AssertionError(f"no PlanScreen containing {needle!r}; log: "
+                         + " || ".join(l.text for l in app.query_one("#log").lines[-5:]))
+
+
+async def dismiss_picks_until_plan(app, pilot, tries=400):
+    """Answer any FSR4/proxy pickers until the plan preview appears."""
+    for _ in range(tries):
+        await pilot.pause(0.02)
+        if isinstance(app.screen, PlanScreen):
+            return app.screen
+        if isinstance(app.screen, PickScreen):
+            await pilot.press("enter")
+    raise AssertionError(f"no PlanScreen; log: " + " || ".join(l.text for l in app.query_one("#log").lines[-5:]))
 
 
 async def wait_for_screen(app, pilot, kind, tries=200):
@@ -230,6 +266,30 @@ async def test_tui_asks_for_a_free_proxy_name(world, tmp_path):
     assert (tmp_path / "A/version.dll").exists() and (tmp_path / "A/dxgi.dll").read_bytes() == RESHADE_DLL
 
 
+async def test_tui_install_aborts_when_the_launch_preview_changed(world, tmp_path):
+    import json
+
+    m, f = setup_sets(world)
+    world.faugus_game("a", "Alpha", tmp_path / "A", TIER_FILES["native"])
+    app = XemfgApp(factory(world, f))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        await pilot.click("#select-native")
+        await pilot.click("#install-selected")
+        await wait_for_screen(app, pilot, PickScreen)  # FSR4 DLL
+        await pilot.press("enter")
+        await wait_for_screen(app, pilot, PlanScreen)
+        data = json.loads((world.faugus_data / "games.json").read_text())
+        data[0]["launch_arguments"] = "-changed-after-preview"
+        (world.faugus_data / "games.json").write_text(json.dumps(data, indent=4))
+        await pilot.click("#ok")
+        await settle(app, pilot)
+        log = " ".join(line.text for line in app.query_one("#log").lines)
+    assert GameState.load(tmp_path / "A") is None
+    assert "changed since the preview" in log
+    assert not (tmp_path / "A/dxgi.dll").exists()
+
+
 async def test_selected_row_checkbox_renders(world, tmp_path):
     """DataTable parses str cells as markup, so '[x]' rendered as an empty cell."""
     from textual.widgets._data_table import default_cell_formatter
@@ -323,3 +383,147 @@ async def test_library_rows_order_dim_and_hide(world, tmp_path):
         assert "2 hidden" in str(t.border_title)
         await pilot.press("h")
         assert t.row_count == 4
+
+
+async def test_tui_install_rejects_a_launcher_replaced_during_consent(world, tmp_path):
+    m, f = setup_sets(world)
+    world.faugus_game("a", "Alpha", tmp_path / "A", TIER_FILES["native"])
+    world.faugus_game("b", "Beta", tmp_path / "B", TIER_FILES["native"])
+    procs = FakeProcessTable(world.tmp)
+    procs.add_faugus(tray_only=True)
+    commands = FakeCommands(procs)
+    app = XemfgApp(launcher_factory(world, f, procs, commands))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        await pilot.click("#select-native")
+        await pilot.click("#install-selected")
+        await dismiss_picks_until_plan(app, pilot)
+        # the preview snapshot covered the original tray; replace it while the modal is open
+        procs.remove_launcher("faugus")
+        procs.add_faugus(tray_only=True)
+        await pilot.click("#ok")
+        await settle(app, pilot)
+        log = " ".join(line.text for line in app.query_one("#log").lines)
+    assert "changed after you approved" in log
+    assert not [c for c in commands.calls if any(a.endswith("Tray.Quit") for a in c)]
+    assert commands.spawns == []
+    assert GameState.load(tmp_path / "A") is None and GameState.load(tmp_path / "B") is None
+    assert not (tmp_path / "A/dxgi.dll").exists() and not (tmp_path / "B/dxgi.dll").exists()
+
+
+async def test_tui_single_plan_rejects_a_launcher_replaced_during_consent(world, tmp_path):
+    import json
+
+    m, f = setup_sets(world)
+    root = world.faugus_game("a", "Alpha", tmp_path / "A", TIER_FILES["native"])
+    ctx = make_ctx(world, f)
+    from xemfg.core.ops import apply, install as install_ops
+
+    assert install_ops.install(ctx, ctx.resolve("a"), apply.Request(), yes=True).ok
+    data = json.loads((world.faugus_data / "games.json").read_text())
+    data[0]["launch_arguments"] = ""  # the repair preview must re-add the managed override
+    (world.faugus_data / "games.json").write_text(json.dumps(data, indent=4))
+
+    procs = FakeProcessTable(world.tmp)
+    procs.add_faugus(tray_only=True)
+    commands = FakeCommands(procs)
+    app = XemfgApp(launcher_factory(world, f, procs, commands))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        await pilot.click("#--content-tab-installed")
+        await settle(app, pilot)
+        await pilot.click("#repair")
+        await wait_for_screen(app, pilot, PlanScreen)
+        procs.remove_launcher("faugus")
+        procs.add_faugus(tray_only=True)
+        await pilot.click("#ok")
+        await settle(app, pilot)
+        log = " ".join(line.text for line in app.query_one("#log").lines)
+    assert "changed after you approved" in log
+    assert not [c for c in commands.calls if any(a.endswith("Tray.Quit") for a in c)]
+    assert commands.spawns == []
+    assert world.faugus_entry("a")["launch_arguments"] == ""
+    assert (root / "dxgi.dll").is_file()  # the install is intact and untouched
+
+
+async def test_tui_launcher_opening_after_preview_gets_a_fresh_confirmation(world, tmp_path):
+    m, f = setup_sets(world)
+    world.faugus_game("a", "Alpha", tmp_path / "A", TIER_FILES["native"])
+    procs = FakeProcessTable(world.tmp)  # no launcher at preview time
+    commands = FakeCommands(procs)
+    app = XemfgApp(launcher_factory(world, f, procs, commands))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        await pilot.click("#select-native")
+        await pilot.click("#install-selected")
+        first = await dismiss_picks_until_plan(app, pilot)
+        assert first.apply_label == "Apply"  # the preview did not promise a close
+        procs.add_faugus(tray_only=True)  # appeared after the preview
+        await pilot.click("#ok")
+        late = await wait_for_plan_titled(app, pilot, "Close the launcher")
+        assert "is running" in late.text
+        await pilot.click("#ok")
+        await settle(app, pilot)
+    assert len([c for c in commands.calls if any(a.endswith("Tray.Quit") for a in c)]) == 1
+    assert commands.calls.count(["/usr/bin/faugus-launcher", "--hide"]) == 1
+    assert commands.spawns == [["/usr/bin/faugus-launcher", "--hide"]]
+    assert GameState.load(tmp_path / "A") is not None
+
+
+async def test_tui_late_launcher_replaced_during_fresh_confirmation(world, tmp_path):
+    m, f = setup_sets(world)
+    root = world.faugus_game('a', 'Alpha', tmp_path / 'A', TIER_FILES['native'])
+    procs = FakeProcessTable(world.tmp)
+    commands = FakeCommands(procs)
+    app = XemfgApp(launcher_factory(world, f, procs, commands))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        await pilot.click('#select-native')
+        await pilot.click('#install-selected')
+        first = await dismiss_picks_until_plan(app, pilot)
+        assert first.apply_label == 'Apply'
+        procs.add_faugus(tray_only=True)
+        await pilot.click('#ok')
+        await wait_for_plan_titled(app, pilot, 'Close the launcher')
+        procs.remove_launcher('faugus')
+        procs.add_faugus(tray_only=True)
+        await pilot.click('#ok')
+        await settle(app, pilot)
+        log = ' '.join(line.text for line in app.query_one('#log').lines)
+        assert 'changed after you approved' in log
+    assert commands.calls == [] and commands.spawns == []
+    assert GameState.load(root) is None
+    assert not (root / 'dxgi.dll').exists()
+    assert world.faugus_entry('a')['launch_arguments'] == ''
+
+
+async def test_tui_batch_rebuild_failure_does_not_restart_unused_launcher(world, tmp_path, monkeypatch):
+    from xemfg.core.ops import apply
+    from xemfg.core.ops.common import OpError
+    m, f = setup_sets(world)
+    steam_root = world.steam_game('500', 'Steam Game', TIER_FILES['native'])
+    faugus_root = world.faugus_game('a', 'Faugus Game', tmp_path / 'A', TIER_FILES['native'])
+    procs = FakeProcessTable(world.tmp)
+    procs.add_steam()
+    procs.add_faugus(tray_only=True)
+    commands = FakeCommands(procs)
+    app = XemfgApp(launcher_factory(world, f, procs, commands))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        await pilot.click('#select-native')
+        await pilot.click('#install-selected')
+        await dismiss_picks_until_plan(app, pilot)
+        real = apply.build
+        def rebuild(ctx, game, req, **kwargs):
+            if game.key == 'faugus:a':
+                raise OpError('injected Faugus rebuild failure')
+            return real(ctx, game, req, **kwargs)
+        monkeypatch.setattr(apply, 'build', rebuild)
+        await pilot.click('#ok')
+        await settle(app, pilot)
+    assert commands.calls.count(['/usr/bin/steam', '-shutdown']) == 1
+    assert commands.spawns == [['/usr/bin/steam']]
+    assert not any(any(a.endswith('Tray.Quit') for a in cmd) for cmd in commands.calls)
+    assert GameState.load(steam_root) is not None
+    assert GameState.load(faugus_root) is None
+    assert world.faugus_entry('a')['launch_arguments'] == ''

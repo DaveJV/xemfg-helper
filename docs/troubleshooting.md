@@ -12,7 +12,7 @@ Use the Installed tab:
 - **Diagnose** checks the launch environment and INI. When an `RTXMFG-*.log` exists, it reads the latest one and checks `OptiScaler.log` for errors. It reports recorded builds, plugin API acceptance, session end, any logged fault stack, and the filenames of recent crash dumps. It maps findings to fixes.
 - The details pane for the highlighted install shows health, set, FSR4 DLL, proxy, launcher, and the issues with their fixes.
 
-Use **Cleanup** > **Doctor** for all active installs. It lists each install's health and findings and reports queued Steam launch changes.
+Use **Cleanup** > **Doctor** for all active installs. It lists each install's health and findings and reports any legacy queued Steam launch changes kept for recovery.
 
 Doctor and Status can print a suggested fix as command text. For an ordinary repair, use **Installed** > **Repair**. The matching command forms, including the AppImage invocation, are in the [advanced CLI guide](cli.md).
 
@@ -36,15 +36,17 @@ If an installed game has moved, open **Cleanup** > **Prune**. It looks for the g
 
 Start with **Installed** > **Diagnose**. It checks the launch environment and reports a missing `WINEDLLOVERRIDES` entry, a forbidden `PROTON_USE_OPTISCALER`, no Proton compatibility tool in Steam, or a plugin that did not register.
 
-If Steam was running when an install needed to change launch options, the plan and **Cleanup** > **Doctor** report the queue and name the command. Close Steam before applying the queue, because Steam rewrites its user configuration on exit. See the [advanced CLI guide](cli.md#launch-options-and-the-steam-queue) for the AppImage form.
+If Steam or Faugus Launcher is running when launch options must change, the preview names it and asks separately before closing it. The helper closes it gracefully, writes the change, and reopens it once. No game is started. If a game is running, close it first and retry. If a launcher keeps a verification prompt open, the helper stops after a bounded wait and asks you to check it and retry. A Flatpak launcher without a verified graceful close is left running; exit it yourself and retry.
 
-If the queue is empty and the override is missing, use the replacement line from the install plan if available. Otherwise, look up the required override in the [advanced CLI guide](cli.md#launch-options-and-the-steam-queue) and merge it into your existing launch options. For a custom script, use the environment assignments with your usual game command.
+If a legacy entry from 0.3.0 or 0.3.1 remains, normal repair reconstructs it. To clear one directly, close Steam and use `xemfg launch-opts --apply-queued` from the [advanced CLI guide](cli.md#legacy-queued-entries). It asks before writing, rebuilds the change from the installed state, and keeps ambiguous, orphaned, removed, or unreadable entries for review.
+
+If no override is recorded and the launch option is missing, use the replacement line from the install plan if available. Otherwise, look up the required override with `xemfg launch-opts` (see the [advanced CLI guide](cli.md#launch-options-and-the-steam-queue)) and merge it into your existing launch options. For a custom script, use the environment assignments with your usual game command.
 
 Choose **Installed** > **Repair** to restore managed files, xemfg's INI keys, and recorded launch options. Review the plan. If another mod took over the proxy name, ordinary repair cannot rename it; explicit proxy repair is in the advanced guide. A changed proxy also needs the launch option updated, which repair handles.
 
 Also check that the game has a Proton compatibility tool selected in Steam, and that no other DirectX 12 overlay or hook loads first. A game found only in a custom folder may have no launcher entry for xemfg to edit, so apply the printed line in your launcher or script. [Installation](installation.md) covers the launcher side of first-time setup.
 
-Close Steam and Faugus before setup when possible. An open Faugus may overwrite `games.json`; reopen it after setup so it reads the updated entry.
+If Steam or Faugus Launcher is already running when a launch option must change, the preview names it and asks before closing it. The helper closes it gracefully and reopens it once. If a game is running, close it first and retry.
 
 ## No frame generation in game
 
@@ -85,7 +87,7 @@ These steps restore increasing amounts. Ordinary repair is in the interface; res
 | --- | --- | --- |
 | Ordinary repair | **Installed** > **Repair** | Managed files, xemfg's INI keys, and launch options from the recorded install. It keeps the current component versions. |
 | Reset INI | Advanced CLI | Backs up `OptiScaler.ini`, rebuilds it from the paired nightly's template, and writes xemfg's keys again. Other INI edits are replaced by the template. |
-| Clean reinstall | Advanced CLI | Removes the managed install, then installs again with the recorded options using the latest versions in the local manifest. Its dry run shows the removal plan only. |
+| Clean reinstall | Advanced CLI | Removes the managed install, then installs again with the recorded options using the latest versions in the local manifest. Its dry run shows the removal plan, plus the net launch-option change when one is needed. |
 
 Preview each repair before applying it. The TUI plan is the preview; the advanced commands have a dry-run form.
 
@@ -118,7 +120,7 @@ Choose **Installed** > **Uninstall**, review the plan, and confirm. Uninstall re
 - the Wine DLL override and environment changes xemfg added are removed, while overrides that existed before xemfg are left alone;
 - the registry entry is marked removed.
 
-Close Steam and Faugus before uninstalling so xemfg can write the launch-option changes. At this revision, uninstall can display a queue message while Steam is running, but its final cleanup clears that game's queued entry. If you already uninstalled with Steam open, copy the replacement launch text from the uninstall plan and update the game's launch options manually. Remove any loader override you added yourself to a custom launcher or launch script.
+Uninstall asks before closing Steam or Faugus Launcher and reopens it once afterwards. If the game has no managed launch change, a legacy queued entry is kept for review instead of being dropped. Remove any loader override you added yourself to a custom launcher or launch script.
 
 The limits follow the recorded ownership. A managed file that another mod or a game update changed since installation is left as it is. If a backup is missing, the current file is left in place and the plan warns about it. An override that already existed before xemfg is preserved. If another mod now owns the proxy file, xemfg leaves that override because the other mod needs it. Uninstall touches only xemfg-managed files and launch changes, so it cannot undo changes made by other tools. [How it works](how-it-works.md) explains the ownership records and conflict checks.
 

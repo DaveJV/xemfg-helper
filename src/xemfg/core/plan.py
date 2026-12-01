@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import fsutil
 from .fsutil import atomic_write_bytes, sha256_or_none
 
 
@@ -43,6 +44,42 @@ class PlanError(RuntimeError):
 
 class StalePlanError(PlanError):
     """A file no longer matches the content the plan was previewed against."""
+
+
+class RollbackError(PlanError):
+    """A failed operation could not be undone completely; its journal and backups were kept."""
+
+    def __init__(self, message: str, journal: Path, errors: list[BaseException]):
+        detail = "; ".join(str(e) or type(e).__name__ for e in errors)
+        super().__init__(f"{message} Rollback was incomplete ({detail}). Journal kept at {journal}.")
+        self.journal = journal
+        self.errors = errors
+
+
+@dataclass
+class UndoJournal:
+    """A kept transaction journal, used to roll back a completed phase if a later phase fails."""
+
+    root: Path
+    _undo: list[Callable[[], None]]
+    _rolled_back: bool = False
+
+    def rollback(self) -> None:
+        if self._rolled_back:
+            return
+        errors: list[BaseException] = []
+        for fn in reversed(self._undo):
+            try:
+                fn()
+            except BaseException as e:  # collect every failure; never hide a partial rollback
+                errors.append(e)
+        if errors:
+            raise RollbackError("could not restore the previous files.", self.root, errors)
+        self._rolled_back = True
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -100,7 +137,16 @@ class StagedWrite:
     backup_path: Path | None = None
     backup_data: bytes | None = None
     note: str = ""
+    # The exact bytes `data` was derived from. It is checked again immediately before the
+    # write, so an edit that arrives while earlier file operations run is not overwritten.
+    pin: FileSnapshot | None = None
     publish: Callable[[], None] | None = None
+    # Called once before execution. A shared metadata file (the registry) uses it to merge
+    # this plan's entry into a newer registry published by an earlier plan in the same batch.
+    refresh: Callable[[], None] | None = None
+    # Called before restoring this file. It may refuse (raise) a concurrent change or return
+    # False when the original bytes are already back, so no restore is needed.
+    before_undo: Callable[[], bool | None] | None = None
 
 
 @dataclass
@@ -132,10 +178,12 @@ class Plan:
     texts: list[TextChange] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    after: list[Callable[[], None]] = field(default_factory=list)  # state/registry/launcher writes
+    after: list[Callable[[], None]] = field(default_factory=list)  # state/registry writes
     staged: list[StagedWrite] = field(default_factory=list)  # opt-in journaled metadata writes
     expectations: list[Expectation] = field(default_factory=list)  # preview freshness checks
     base: Path | None = None  # for shorter paths in render
+    launch_changes: list = field(default_factory=list)  # launchers.session.LaunchChange
+    launcher_session: object | None = None  # launchers.session.LauncherSession
 
     def copy(self, src: Path, dest: Path, note: str = "") -> None:
         self.ops.append(FileOp("copy", dest, src=src, note=note))
@@ -207,8 +255,10 @@ class Plan:
                 raise PlanError(f"snapshot is for {snapshot.path}, not {write.path}")
             self._check_snapshot(snapshot)
             self.expect_snapshot(snapshot)
+            write.pin = snapshot
         else:
             self.expect_current(write.path)
+            write.pin = FileSnapshot.capture(write.path)
         if write.backup_path is not None:
             self.expect_absent(write.backup_path)
         self.staged.append(write)
@@ -225,14 +275,38 @@ class Plan:
         write = registry.staged_save(snapshot=snapshot)
         return self.stage(write, snapshot=snapshot)
 
+    def refresh_staged(self, write: StagedWrite, *, data: bytes, snapshot: FileSnapshot,
+                       backup_path: Path | None = None, backup_data: bytes | None = None) -> None:
+        """Accept freshly serialized data for an already staged metadata write.
+
+        Only the caller that owns the shared file should use this, and only after validating
+        that `snapshot` is the exact content the refreshed data is derived from. The pinned
+        snapshot becomes this write's expectation instead of re-reading later disk bytes.
+        """
+        if Path(snapshot.path) != Path(write.path):
+            raise PlanError(f"snapshot is for {snapshot.path}, not {write.path}")
+        old_paths = {write.path, write.backup_path}
+        write.data = data
+        write.backup_path = backup_path
+        write.backup_data = backup_data
+        write.pin = snapshot
+        self.expectations = [e for e in self.expectations if e.path not in old_paths]
+        if snapshot.present:
+            self.expectations.append(Expectation(write.path, snapshot.sha256, False))
+        else:
+            self.expectations.append(Expectation(write.path, None, True))
+        if backup_path is not None:
+            self.expectations.append(Expectation(backup_path, None, True))
+
     @property
     def empty(self) -> bool:
-        return not self.ops and not self.texts and not self.after and not self.staged
+        return not self.ops and not self.texts and not self.after and not self.staged \
+            and not self.launch_changes
 
     @property
     def destructive(self) -> bool:
         return (any(o.kind in ("delete", "rmdir") or (o.kind in ("copy", "write") and o.dest.exists())
-                    for o in self.ops) or bool(self.texts)
+                    for o in self.ops) or bool(self.texts) or bool(self.launch_changes)
                 or any(sw.path.exists() for sw in self.staged))
 
     def _rel(self, p: Path) -> str:
@@ -284,52 +358,101 @@ class Plan:
     def _is_bulk(self, o: FileOp) -> bool:
         return "OptiScaler" in o.dest.parts and o.dest.parent.name != "plugins"
 
-    def execute(self, journal_root: Path | None = None) -> None:
+    def execute(self, journal_root: Path | None = None, *, keep_undo: bool = False):
         """Apply ops, then staged writes, then legacy `after` callbacks.
 
-        All expectations are checked before the journal is created and before any mutation.
+        A launcher session prepared on the plan closes the owning launcher before the
+        journal is created, stages the re-read launch write together with the game files
+        and reopens it once afterwards. All expectations are checked before any mutation.
         Any failure restores every file the plan touched, including staged schema 1 backups.
+        With `keep_undo`, a successful phase returns an `UndoJournal` instead of deleting
+        its backups so a later phase can restore this one.
         """
-        self._check_conflicts()
-        self._check_staged_paths()
-        self._check_expectations()
-        jroot = Path(tempfile.mkdtemp(prefix="xemfg-txn-", dir=journal_root if journal_root and journal_root.exists() else None))
-        undo: list[Callable[[], None]] = []
+        session = self.launcher_session
+        if self.launch_changes and session is None:
+            raise PlanError("launch option changes need a prepared launcher session; "
+                            "run the operation through ops.run")
+        staged = list(self.staged)
         try:
+            for sw in staged:
+                if sw.refresh is not None:
+                    sw.refresh()
+            self._check_conflicts(staged)
+            self._check_staged_paths(staged)
+            self._check_expectations()
+        except BaseException:
+            raise
+        if session is not None and self.launch_changes:
+            staged += session.prepare(self.launch_changes)
+        try:
+            self._check_conflicts(staged)
+            self._check_staged_paths(staged)
+            jroot = Path(tempfile.mkdtemp(prefix="xemfg-txn-", dir=journal_root if journal_root and journal_root.exists() else None))
+        except BaseException:
+            if session is not None and not session.hold_open and session.auto_finish:
+                session.finish(False)
+            raise
+        undo: list[Callable[[], None]] = []
+        incomplete: RollbackError | None = None
+        try:
+            if session is not None and self.launch_changes:
+                session.verify_closed()
             for i, o in enumerate(self.ops):
                 self._do(o, jroot / str(i), undo)
-            for i, sw in enumerate(self.staged):
+            for i, sw in enumerate(staged):
+                if session is not None:
+                    session.before_write(sw)
                 self._do_staged(sw, jroot / f"staged-{i}", undo)
+            if session is not None and self.launch_changes:
+                session.commit(self.launch_changes)
             for fn in self.after:
                 fn()
-            for sw in self.staged:
+            for sw in staged:
                 if sw.publish is not None:
                     sw.publish()
-        except BaseException:
+        except BaseException as exc:
+            errors: list[BaseException] = []
             for fn in reversed(undo):
                 try:
                     fn()
-                except Exception:
-                    pass
+                except BaseException as e:
+                    errors.append(e)
+            if errors:
+                incomplete = RollbackError("the operation failed and could not be undone completely.",
+                                           jroot, errors)
+            if session is not None and not session.hold_open and session.auto_finish and incomplete is None:
+                session.finish(False)
+            if incomplete is not None:
+                raise incomplete from exc
+            if keep_undo:
+                shutil.rmtree(jroot, ignore_errors=True)
             raise
+        else:
+            if session is not None and not session.hold_open and session.auto_finish:
+                session.finish(True)
+            if keep_undo:
+                return UndoJournal(jroot, undo)
+            return None
         finally:
-            shutil.rmtree(jroot, ignore_errors=True)
+            if not keep_undo and incomplete is None:
+                shutil.rmtree(jroot, ignore_errors=True)
 
-    def _check_conflicts(self) -> None:
+    def _check_conflicts(self, staged: list[StagedWrite] | None = None) -> None:
+        staged = self.staged if staged is None else staged
         destinations = {o.dest for o in self.ops}
-        staged: set[Path] = set()
-        for sw in self.staged:
+        seen: set[Path] = set()
+        for sw in staged:
             for path in (sw.path, sw.backup_path):
                 if path is None:
                     continue
                 if path in destinations:
                     raise PlanError(f"{path} is both a file op and a staged write")
-                if path in staged:
+                if path in seen:
                     raise PlanError(f"{path} is staged more than once")
-                staged.add(path)
+                seen.add(path)
 
-    def _check_staged_paths(self) -> None:
-        for sw in self.staged:
+    def _check_staged_paths(self, staged: list[StagedWrite] | None = None) -> None:
+        for sw in (self.staged if staged is None else staged):
             self._reject_symlink(sw.path)
             if sw.backup_path is not None:
                 self._reject_symlink(sw.backup_path)
@@ -357,13 +480,58 @@ class Plan:
             self._check_expectation(e)
 
     @staticmethod
-    def _save(dest: Path, jfile: Path, undo: list) -> None:
+    def _save(dest: Path, jfile: Path, undo: list, guard: Callable[[], bool | None] | None = None) -> None:
         if dest.is_file():
             jfile.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dest, jfile)
-            undo.append(lambda: (dest.parent.mkdir(parents=True, exist_ok=True), shutil.copy2(jfile, dest)))
+
+            def restore() -> None:
+                if guard is not None and guard() is False:
+                    return
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if guard is None:
+                    shutil.copy2(jfile, dest)
+                else:
+                    # Prepare a complete atomic restore, preserving the journal's metadata.
+                    # Repeat the guard after preparation, at the replacement boundary.
+                    fsutil.atomic_write_bytes(dest, jfile.read_bytes(),
+                                              before_replace=guard, metadata_from=jfile)
+
+            undo.append(restore)
         else:
-            undo.append(lambda: dest.unlink(missing_ok=True))
+            def restore_absent() -> None:
+                if guard is not None and guard() is False:
+                    return
+                dest.unlink(missing_ok=True)
+
+            undo.append(restore_absent)
+
+    @staticmethod
+    def _written_guard(write: StagedWrite, jfile: Path) -> Callable[[], bool]:
+        """Allow a rollback only while the file still holds what this plan wrote.
+
+        If a later external edit replaced it, raise instead of restoring older bytes over
+        them; the undo journal stays available for manual recovery.
+        """
+        written = write.data
+        path = write.path
+
+        def guard() -> bool:
+            if path.is_symlink():
+                raise StalePlanError(f"{path} became a symlink; newer content was left in place")
+            try:
+                current = path.read_bytes() if path.is_file() else None
+                original = jfile.read_bytes() if jfile.is_file() else None
+            except OSError as e:
+                raise PlanError(f"cannot re-read {path} before rollback: {e}") from None
+            if current == written:
+                return True
+            if current == original:
+                return False  # the write never landed or the original bytes are already back
+            raise StalePlanError(
+                f"{path} changed after this plan wrote it; the newer content was left in place")
+
+        return guard
 
     @classmethod
     def _prepare_parent(cls, parent: Path, undo: list) -> None:
@@ -377,15 +545,38 @@ class Plan:
             undo.append(lambda d=d: d.rmdir() if d.exists() and not any(d.iterdir()) else None)
 
     def _do_staged(self, sw: StagedWrite, jfile: Path, undo: list) -> None:
+        # The preview pinned these bytes. Launcher preparation and the game-file operations
+        # ran since; refuse to write a newer file this plan never read.
+        if sw.pin is not None:
+            self._check_snapshot(sw.pin)
+        backup = None
         if sw.backup_path is not None:
             if sw.backup_data is None:
                 raise PlanError("a staged backup needs backup_data")
             self._prepare_parent(sw.backup_path.parent, undo)
-            undo.append(lambda p=sw.backup_path: p.unlink(missing_ok=True))
+            backup = sw.backup_path
             atomic_write_bytes(sw.backup_path, sw.backup_data)
         self._prepare_parent(sw.path.parent, undo)
-        self._save(sw.path, jfile, undo)
-        atomic_write_bytes(sw.path, sw.data)
+        mark = len(undo)
+        self._save(sw.path, jfile, undo, guard=sw.before_undo or self._written_guard(sw, jfile))
+        main_undo = undo.pop() if len(undo) > mark else None
+
+        replaced = False
+
+        def restore() -> None:
+            if replaced and main_undo is not None:
+                main_undo()  # a refusal keeps the fresh backup for manual recovery
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+
+        def check_replacement() -> None:
+            self._reject_symlink(sw.path)
+            if sw.pin is not None:
+                self._check_snapshot(sw.pin)
+
+        undo.append(restore)
+        atomic_write_bytes(sw.path, sw.data, before_replace=check_replacement)
+        replaced = True
 
     def _do(self, o: FileOp, jfile: Path, undo: list) -> None:
         if o.kind in ("copy", "write"):

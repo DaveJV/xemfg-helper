@@ -52,7 +52,7 @@ def _walk(root: Path, max_depth: int = MAX_DEPTH):
 
 def is_non_game_exe(name: str) -> bool:
     stem = name.rsplit(".", 1)[0]
-    return bool(NON_GAME_EXE.search(stem))
+    return stem.casefold() in {"ffmpeg", "ffprobe"} or bool(NON_GAME_EXE.search(stem))
 
 
 def is_shipping_exe(folder: Path, name: str) -> bool:

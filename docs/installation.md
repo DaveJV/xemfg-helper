@@ -24,8 +24,8 @@ Python and its dependencies are bundled. From your download directory, make it
 executable and launch it:
 
 ```sh
-chmod +x xemfg-helper-0.3.1-x86_64.AppImage
-./xemfg-helper-0.3.1-x86_64.AppImage
+chmod +x xemfg-helper-0.3.2-x86_64.AppImage
+./xemfg-helper-0.3.2-x86_64.AppImage
 ```
 
 XeMFG Helper runs in a terminal. A compatible external AppImage manager may
@@ -43,7 +43,7 @@ AppImage path before the same arguments.
   `sha256sum -c SHA256SUMS`.
 - If you encounter a FUSE error, install FUSE support from your distribution's
   repositories. If FUSE is unavailable in your environment, use
-  `./xemfg-helper-0.3.1-x86_64.AppImage --appimage-extract-and-run` instead.
+  `./xemfg-helper-0.3.2-x86_64.AppImage --appimage-extract-and-run` instead.
 
 ## Other installation methods
 
@@ -61,7 +61,7 @@ makepkg -si
 
 Run `makepkg -si` as your normal user, not as root. The package pulls in the Python dependencies and `libarchive`, which provides `bsdtar`. The `7z` command from 7-Zip or p7zip is an optional fallback extractor.
 
-The package recipe builds the `v0.3.1` release tag. To install a source checkout instead, including an unreleased branch, install `pipx` and `libarchive` and run `pipx install .` from the repository root. Run `pipx ensurepath` and open a new terminal. Use one installation method so your shell finds the intended version.
+The package recipe builds the `v0.3.2` release tag. To install a source checkout instead, including an unreleased branch, install `pipx` and `libarchive` and run `pipx install .` from the repository root. Run `pipx ensurepath` and open a new terminal. Use one installation method so your shell finds the intended version.
 
 ### Debian 12 and 13, Ubuntu 24.04 and newer
 
@@ -81,7 +81,7 @@ For an offline single-player game where detected anti-cheat is the only reason t
 
 ## Set up your first game in the terminal UI
 
-For a Steam game, select a Proton compatibility tool in the game's properties and close Steam before setup. For a Faugus game, close Faugus Launcher before setup. Then launch the AppImage. With the Arch package or pipx install, start `xemfg` for the same interface.
+For a Steam game, select a Proton compatibility tool in the game's properties. Then launch the AppImage. With the Arch package or pipx install, start `xemfg` for the same interface.
 
 The Library tab lists the games XeMFG Helper found in Steam, Faugus Launcher, and your custom directories. Each row shows a compatibility tier, a detected frame-generation input, and install status.
 
@@ -102,13 +102,11 @@ XeMFG Helper adds a Wine DLL override that makes Proton load OptiScaler. When it
 
 ### Steam
 
-Close Steam before installing when possible. With Steam closed, XeMFG Helper writes the launch options directly to Steam's user configuration, with a backup.
-
-If Steam is running and its launch options need to change, XeMFG Helper queues the change because Steam rewrites its user configuration on exit. Close Steam, then apply the queue using the [advanced command-line guide](cli.md#launch-options-and-the-steam-queue). **Cleanup** > **Doctor** reports queued changes. The install plan also shows the full replacement line if you need to paste it into the game's Steam launch options.
+XeMFG Helper writes the launch options directly to the pinned Steam account's user configuration, with a backup. If Steam is running, the preview names the account and asks separately before closing it. The helper closes Steam gracefully, waits for it to exit, re-reads the config, writes the change, and reopens Steam once. It never starts a game; close a running game first and retry. A Flatpak Steam instance without a verified graceful close is left running and the command stops with the manual path.
 
 ### Faugus Launcher
 
-Close Faugus Launcher before installing. XeMFG Helper writes the launch arguments to the game's Faugus entry and backs up `games.json`. An open launcher may overwrite that file. Reopen Faugus after setup so it reads the updated entry.
+XeMFG Helper writes the launch arguments to the game's Faugus entry and backs up `games.json`. If Faugus Launcher is running, the preview asks separately before closing the tray or standalone UI. The helper uses Faugus's own Quit action, waits for it to exit, writes the change, and reopens it once. Runners, shortcuts, and backup daemons are not treated as the launcher and are never closed. If a game is running, close it first and retry.
 
 ### Games with no launcher entry
 
@@ -132,4 +130,4 @@ A plan is based on local file evidence, so it cannot promise runtime behavior. I
 - [Configuration](configuration.md): GPU selection, FSR4 DLL choices, and OptiScaler settings.
 - [Troubleshooting](troubleshooting.md): diagnosis, rollback, and removal.
 - [How it works](how-it-works.md): detection, downloads, state, and restoration.
-- [Advanced command line](cli.md): scanning, scripted batch installs, direct executable paths, rollback, pinning, launch-option queues, and scripting.
+- [Advanced command line](cli.md): scanning, scripted batch installs, direct executable paths, rollback, pinning, and legacy queue recovery.

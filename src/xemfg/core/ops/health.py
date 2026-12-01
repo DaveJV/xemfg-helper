@@ -118,21 +118,27 @@ def check_entry(ctx: Context, e: Entry) -> Health:
         from .apply import current_launch_text
 
         if st.launch.target:
-            cur = current_launch_text(ctx, game) or ""
+            checked = True
+            try:
+                cur = current_launch_text(ctx, game) or ""
+            except Exception as e:
+                h.add("info", f"launch options were not checked: {e}")
+                cur, checked = "", False
             queued = ctx.registry.steam_queue.get(game.appid or "")
-            if lo.override_mode(cur, st.launch.dll) is None:
+            if checked and lo.override_mode(cur, st.launch.dll) is None:
                 if queued:
                     h.add("drifted", "Steam launch options are queued (Steam was running)",
                           "close Steam, then xemfg launch-opts --apply-queued")
                 else:
                     h.add("drifted", f"launch option {st.launch.dll}=n,b is missing", f"xemfg repair {_q(e)}")
-            for var in lo.xemfg_added_env(st.launch.env, st.launch.original):
-                if lo.env_value(cur, var) is not None:
-                    h.add("drifted", f"{var} was added by an older xemfg and is no longer needed",
+            if checked:
+                for var in lo.xemfg_added_env(st.launch.env, st.launch.original):
+                    if lo.env_value(cur, var) is not None:
+                        h.add("drifted", f"{var} was added by an older xemfg and is no longer needed",
+                              f"xemfg repair {_q(e)}")
+                for var in lo.forbidden_vars(cur):
+                    h.add("drifted", f"{var} is set: Proton's built-in OptiScaler replaces xemfg's files on every launch",
                           f"xemfg repair {_q(e)}")
-            for var in lo.forbidden_vars(cur):
-                h.add("drifted", f"{var} is set: Proton's built-in OptiScaler replaces xemfg's files on every launch",
-                      f"xemfg repair {_q(e)}")
         if e.runner and game.runner and game.runner != e.runner:
             h.add("info", f"runner changed: {e.runner} -> {game.runner}")
         if game.exe and e.exe_sha256 and sha256_or_none(game.exe) != e.exe_sha256:

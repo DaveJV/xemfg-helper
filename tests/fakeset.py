@@ -115,11 +115,26 @@ def default_sysfs(world):
     return w.sysfs
 
 
-def make_ctx(world, fetcher, ui=None, steam_running=False) -> Context:
+def make_ctx(world, fetcher, ui=None, steam_running=False, *, faugus_running=False,
+             processes=None, commands=None, clock=None, shutdown_answer=None) -> Context:
+    from fakes import FakeClock, FakeCommands, FakeProcessTable
+
+    procs = processes or FakeProcessTable(world.tmp)
+    if steam_running and not any(p.argv and p.argv[0] == "/usr/bin/steam" for p in procs.procs):
+        procs.add_steam()
+    if faugus_running and not any("-m" in p.argv and "faugus.tray_only" in p.argv for p in procs.procs):
+        procs.add_faugus()
+    ui = ui or ScriptedUI()
+    if shutdown_answer is not None and hasattr(ui, "shutdown_answer"):
+        ui.shutdown_answer = shutdown_answer
     flag = {"steam": steam_running}
-    ctx = Context(world.paths, world.locations(), ui or ScriptedUI(), lambda: fetcher,
-                  steam_running_fn=lambda: flag["steam"], faugus_running_fn=lambda: False, sysfs=default_sysfs(world))
+    ctx = Context(world.paths, world.locations(), ui, lambda: fetcher,
+                  steam_running_fn=lambda: flag["steam"], faugus_running_fn=lambda: False,
+                  sysfs=default_sysfs(world), processes=procs,
+                  commands=commands or FakeCommands(procs), clock=clock or FakeClock())
     ctx.steam_flag = flag  # type: ignore[attr-defined]
+    ctx.fake_processes = procs  # type: ignore[attr-defined]
+    ctx.fake_commands = ctx.commands  # type: ignore[attr-defined]
     return ctx
 
 

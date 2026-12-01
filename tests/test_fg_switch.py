@@ -402,11 +402,11 @@ def test_failure_at_every_switch_write_rolls_everything_back(installed, monkeypa
     real_write = plan_mod.atomic_write_bytes
     calls: list[Path] = []
 
-    def flaky(path, data):
+    def flaky(path, data, **kwargs):
         calls.append(Path(path))
         if len(calls) == fail_at:
             raise OSError("injected switch write failure")
-        real_write(path, data)
+        real_write(path, data, **kwargs)
 
     monkeypatch.setattr(plan_mod, "atomic_write_bytes", flaky)
     with pytest.raises(OSError, match="injected switch write failure"):

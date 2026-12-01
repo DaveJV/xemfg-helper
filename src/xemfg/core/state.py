@@ -45,7 +45,11 @@ class LaunchState:
     had_override: bool = False  # the dll was already overridden before xemfg
     original: str | None = None
     written: str | None = None
-    queued: bool = False
+    queued: bool = False  # legacy schema: a write still waiting for Steam to close
+    account: str = ""  # Steam userdata account the preview was pinned to
+    entry_path: str = ""  # Faugus entry path the preview was pinned to
+    entry_prefix: str = ""  # Faugus entry prefix the preview was pinned to
+    variant: str = ""  # native | flatpak
 
 
 @dataclass

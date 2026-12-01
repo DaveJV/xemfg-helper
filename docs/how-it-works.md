@@ -95,9 +95,9 @@ OptiScaler is loaded under one of the names its setup scripts use: `dxgi.dll` by
 
 The launch option is a `WINEDLLOVERRIDES` entry for the loader name, for example `WINEDLLOVERRIDES="dxgi=n,b" %command%` on Steam. XeMFG Helper keeps the other launch entries, removes `PROTON_USE_OPTISCALER` because it would replace XeMFG Helper's files with Proton's built-in OptiScaler, and writes the result to Steam or Faugus.
 
-For Faugus, it writes the entry's launch arguments and backs up `games.json`. If Faugus is running, it warns that the launcher may overwrite the file and should be closed before launching the game. Close Faugus before setup when possible.
+For Faugus, it writes the entry's launch arguments and backs up `games.json`. If Faugus Launcher is running, the preview asks separately before closing its tray or standalone UI through Faugus's own Quit action. The helper first verifies the unique D-Bus owner, its process ID and the quit capability; an older instance without that control stops with the manual exit path. It reopens the launcher once and does not close runners, shortcuts, or backup daemons.
 
-For Steam, it writes `localconfig.vdf` with a backup. Steam rewrites that file when it exits, so if Steam is running the change is queued in XeMFG Helper's registry instead. Prefer closing Steam before setup. **Cleanup → Doctor** shows the queue and prints the command that applies it. The terminal UI has no apply-queue button. Close Steam and use the [advanced CLI guide](cli.md#launch-options-and-the-steam-queue) for the command and the AppImage invocation.
+For Steam, it writes the pinned account's `localconfig.vdf` with a backup. If Steam is running, the preview names the account and asks separately before the helper invokes Steam's graceful shutdown, waits for it to exit, re-reads the config, and reopens it once. No game is started. A Flatpak instance or an unverified layout is left alone with a manual path.
 
 A game found only in a custom directory may have no launcher entry to edit. In that case the install plan prints the Steam-form launch line. Use the environment assignments from that line with your usual game command. For the separate assignments, see the [advanced CLI guide](cli.md).
 
@@ -105,13 +105,13 @@ A game found only in a custom directory may have no launcher entry to edit. In t
 
 The plan lists file copies and deletes, INI diffs, and launch-option changes. Rendering the plan is also the dry-run output. Before writing, the plan checks for conflicting destinations. The frame-generation input switch also binds its preview to the exact INI, state, and registry bytes it read, so a file changed in between rejects that plan instead of overwriting the newer content.
 
-The terminal UI and the command line use the same core operations. The terminal UI shows a plan and asks for confirmation before writing. The command line can skip confirmation for scripts. The plan journals file replacements and deletions so it can undo them if execution fails. Some operations write launcher or registry changes in separate callbacks outside that journal. There is no lock against other processes, and the in-memory undo list is lost if the helper crashes.
+The terminal UI and the command line use the same core operations. The terminal UI shows a plan and asks for confirmation before writing. When a launcher must close, the preview names it and the apply button states that, or a separate modal asks if it opened after the preview. The command line can skip the ordinary confirmation for scripts, but never the launcher-close question. A batch such as install, update, ordinary repair, or clean repair shares one launcher session: each affected launcher is closed and reopened at most once, and each game still commits or rolls back on its own. A rebuilt launcher change must match the preview exactly. Loss of launcher safety or an incomplete rollback stops the remaining games. The plan journals file replacements, deletions, and launcher configuration so it can undo them if execution fails. There is no lock against other processes; the helper rechecks the launcher and config immediately before writing and stops rather than overwrite a newer change.
 
 ## State, backups, and restoration
 
 Each game gets `.xemfg/state.json` next to its executable. It records the selected set, options, component versions, the GPU the FSR4 choice was made for, launch state, and history. Every managed file is recorded as `added`, `replaced`, or `kept`, with the installed SHA-256, the component, and, for a replacement, the backup path. The first schema 2 write also keeps the old file as `state.v1.json`.
 
-Replaced files are copied to `.xemfg/backups/<timestamp>/` before the new file is written. The INI is backed up with the game state, and Steam and Faugus configuration files are backed up in XeMFG Helper's data directory. The global registry at `~/.local/share/xemfg/registry.json` by default tracks installed games, previous sets, and the Steam queue.
+Replaced files are copied to `.xemfg/backups/<timestamp>/` before the new file is written. The INI is backed up with the game state, and Steam and Faugus configuration files are backed up in XeMFG Helper's data directory. The global registry at `~/.local/share/xemfg/registry.json` by default tracks installed games, previous sets, and legacy queued entries kept for recovery.
 
 This recorded ownership is what repair and removal use:
 
