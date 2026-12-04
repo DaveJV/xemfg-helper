@@ -118,6 +118,8 @@ def _persist_queue_removal(ctx: Context, base: Registry, appid: str) -> tuple[Re
 
 
 def apply_queued(ctx: Context, yes: bool = False) -> list[str]:
+    if not getattr(ctx.host, "writes_launch_options", True):
+        raise OpError(f"launch options are not written on {ctx.host.name}; the legacy queue is a Linux feature")
     if _steam_now(ctx):
         raise OpError("Steam is still running; close it first (it rewrites localconfig.vdf on exit)")
     work = ctx.registry

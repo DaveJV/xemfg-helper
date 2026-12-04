@@ -15,6 +15,7 @@ offers OptiScaler's bundled nightly for those cards.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -210,8 +211,39 @@ class Selection:
         return self.gpu is None and self.ambiguous
 
 
-def select(gpus: list[Gpu], chosen_slot: str = "", override: str = "") -> Selection:
-    """The GPU games run on: the configured one, or the only one. Several and none chosen: ask."""
+def _auto_gpu(gpus: list[Gpu]) -> tuple[Gpu, str]:
+    """A deterministic render adapter when none was configured: prefer the discrete card.
+
+    This is a visible default, not a guess about performance: a single discrete adapter
+    wins over integrated graphics, the boot/primary card wins among several discrete ones,
+    and otherwise the first card in stable slot order is used. The Settings override remains.
+    """
+    def key(g: Gpu):
+        card = re.sub(r"\D", "", g.card) or "0"
+        return (int(card), g.slot.casefold())
+
+    discrete = [g for g in gpus if PROFILES[g.detected].integrated is False]
+    if len(discrete) == 1:
+        return discrete[0], "the only discrete GPU"
+    if discrete:
+        primary = [g for g in discrete if g.boot_vga]
+        if len(primary) == 1:
+            return primary[0], "the primary discrete GPU"
+        return sorted(discrete, key=key)[0], "the first visible discrete GPU"
+    if len(gpus) == 1:
+        return gpus[0], "the only GPU"
+    primary = [g for g in gpus if g.boot_vga]
+    if len(primary) == 1:
+        return primary[0], "the primary GPU"
+    return sorted(gpus, key=key)[0], "the first visible GPU"
+
+
+def select(gpus: list[Gpu], chosen_slot: str = "", override: str = "", *, auto: bool = False) -> Selection:
+    """The GPU games run on: the configured one, else (with `auto`) a visible default.
+
+    Linux keeps its existing ask-on-ambiguity behavior; the Windows GUI asks
+    ``Context.gpu_selection`` to choose the unique discrete adapter instead.
+    """
     if override and override not in PROFILES:
         raise ValueError(f"unknown GPU override '{override}' (one of {', '.join(PROFILES)})")
     if not gpus:
@@ -220,17 +252,25 @@ def select(gpus: list[Gpu], chosen_slot: str = "", override: str = "") -> Select
     if chosen_slot:
         gpu = next((g for g in gpus if g.slot == chosen_slot), None)
         if gpu is None:
-            return Selection(None, f"the chosen GPU {chosen_slot} is not present any more", gpus, stale=True)
-        reason = "chosen with `xemfg gpu --pick`"
+            if not auto:
+                return Selection(None, f"the chosen GPU {chosen_slot} is not present any more", gpus, stale=True)
+            gpu, why = _auto_gpu(gpus)
+            reason = f"the chosen GPU {chosen_slot} is not present any more; using {gpu.slot} ({why})"
+            stale = True
+        else:
+            reason, stale = "chosen with `xemfg gpu --pick`", False
     elif len(gpus) == 1:
-        gpu, reason = gpus[0], "the only GPU"
+        gpu, reason, stale = gpus[0], "the only GPU", False
+    elif auto:
+        gpu, reason = _auto_gpu(gpus)
+        stale = False
     else:
         return Selection(None, f"{len(gpus)} GPUs: pick the one games run on (`xemfg gpu --pick`)", gpus,
                          ambiguous=True)
     if override:
         gpu.override = override
         reason += f"; treated as '{override}' (manual override)"
-    return Selection(gpu, reason, gpus)
+    return Selection(gpu, reason, gpus, stale=stale)
 
 
 def override_warning(g: Gpu) -> str | None:

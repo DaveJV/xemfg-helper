@@ -1,0 +1,38 @@
+Qt for Python / Qt source offer and relinking note
+==================================================
+
+XeMFG Helper uses PySide6-Essentials (Qt for Python) and the Qt DLLs it ships.
+They are used under the LGPL-3.0 option; the alternatives offered by the
+upstream licence expression are not exercised here.
+
+Why this note exists
+--------------------
+The LGPL requires that a user can replace the LGPL-covered libraries with a
+modified version and still run the application. The Windows build is onedir,
+and the Qt DLLs remain ordinary files under ``_internal``. They are not packed
+into a single executable, not patched, and not statically linked. To substitute
+a different build of Qt/PySide6:
+
+1. Install a compatible PySide6-Essentials version whose Qt version matches the
+   bundled one (see the generated ``index.tsv`` for the exact versions).
+2. Replace the corresponding Qt6*.dll / pyside6*.pyd / shiboken6*.pyd files in
+   ``_internal`` with the files from that installation.
+3. Keep the application's own Python files unchanged. No recompilation of
+   XeMFG Helper is required.
+
+Source locations
+----------------
+The build records the exact PySide6-Essentials, shiboken6 and Qt versions in
+``index.tsv``. Matching sources are published by the Qt Project and the
+PySide6 project:
+
+* Qt source archives: https://download.qt.io/official_releases/qt/
+* PySide6 source: https://code.qt.io/cgit/pyside/pyside-setup.git/
+* Qt licensing overview: https://www.qt.io/licensing/open-source-lgpl-obligations
+
+The release checklist requires a person to confirm those links resolve for the
+versions actually shipped and to include Qt's third-party attribution file from
+the matching Qt source archive before publishing. This scaffold does not claim
+that the attribution file has already been collected.
+
+This note is packaging information, not legal advice.

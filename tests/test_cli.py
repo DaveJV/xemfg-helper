@@ -7,8 +7,8 @@ from xemfg.core.config import Config
 from xemfg.core.context import Context
 from xemfg.core.state import GameState
 
-from fakes import ASI_LOADER_DLL, TIER_FILES, fake_runtime, make_pe
-from fakeset import default_sysfs, setup_sets
+from fakes import ASI_LOADER_DLL, TIER_FILES, fake_runtime, make_pe, symlink_or_skip
+from fakeset import default_gpus, default_sysfs, setup_sets
 
 runner = CliRunner()
 
@@ -19,7 +19,7 @@ def patch(monkeypatch, world, fetcher):
     def default(ui):
         return Context(world.paths, world.locations(), ui, lambda: fetcher,
                        steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                       sysfs=default_sysfs(world), **runtime)
+                       sysfs=default_sysfs(world), _gpus=default_gpus(world), **runtime)
     monkeypatch.setattr(Context, "default", staticmethod(default))
 
 
@@ -65,7 +65,7 @@ def test_cli_custom_directories_rescan_and_preserve_installs(world, tmp_path, mo
     other = tmp_path / "Another Library"
     other.mkdir()
     alias = tmp_path / "Alias"
-    alias.symlink_to(root, target_is_directory=True)
+    symlink_or_skip(alias, root, target_is_directory=True)
 
     def config(command, *args):
         return runner.invoke(cli.app, ["config", command, *map(str, args)])

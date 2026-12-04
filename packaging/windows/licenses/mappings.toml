@@ -1,0 +1,29 @@
+# Static licence texts for the Windows payload.
+#
+# collect-notices.py copies these files into {app}\licenses and uses this map to
+# cover distributions that ship no licence file in their wheel metadata. Any
+# distribution found in the frozen payload without a licence file and without an
+# entry here fails the build on purpose: adding a dependency means adding a
+# reviewed entry.
+#
+# Keys are normalised distribution names: lower case, with '-' separating words.
+# Paths are relative to this directory. Record only texts that are present in
+# this directory; the collector verifies each one.
+
+[distributions.pyside6-essentials]
+spdx = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+texts = ["LGPL-3.0.txt", "GPL-2.0.txt", "GPL-3.0.txt"]
+note = "Qt for Python, used under LGPL-3.0; Qt DLLs stay replaceable in _internal."
+
+[distributions.shiboken6]
+spdx = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+texts = ["LGPL-3.0.txt", "GPL-2.0.txt", "GPL-3.0.txt"]
+note = "Python/C++ binding used by Qt for Python, under the same LGPL option."
+
+# PyInstaller is not shipped as a Python distribution; only its bootloader is
+# embedded in the executables. The collector always records the bootloader, so
+# this entry is a safety net if that ever changes.
+[distributions.pyinstaller]
+spdx = "GPL-2.0-or-later WITH Bootloader-exception"
+texts = ["GPL-2.0.txt", "PyInstaller-BOOTLOADER-EXCEPTION.txt"]
+note = "Build-time freezer; only its bootloader is embedded, under the exception."

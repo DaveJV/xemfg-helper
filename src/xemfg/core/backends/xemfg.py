@@ -58,8 +58,15 @@ class XeMFGBackend:
     def fresh_install_ini_defaults(self, opts: Options) -> dict[str, dict[str, str]]:
         """Set once, only while still 'auto' (as xemfg-linux.sh did); never reset by repair."""
         cyboman = opts.fsr4.startswith("cyboman") or opts.fsr4 in ("exact-l", "lossy-l", "exact", "lossy")
-        d = {"FSR": {"Fsr4EnableWatermark": "true" if cyboman else "auto"}}
-        if opts.fg_input in ("FSRFG", "FSRFG30"):
+        d = {
+            "FSR": {"Fsr4EnableWatermark": "true" if cyboman else "auto"},
+            # 2 = 3X is Dynamic MFG's highest multiplier; 0 rounds at most down to the target.
+            # Only fills missing/auto values, so explicit or inherited choices are kept.
+            "XeFG": {"InterpolationCount": "2", "RoundingDMFG": "0"},
+        }
+        if opts.gpu_spoof is not None:
+            d["Spoofing"] = {"Dxgi": str(opts.gpu_spoof).lower()}
+        elif opts.fg_input in ("FSRFG", "FSRFG30"):
             d["Spoofing"] = {"Dxgi": "false"}
         return d
 

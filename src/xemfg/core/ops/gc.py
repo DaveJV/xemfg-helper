@@ -110,6 +110,14 @@ def build_gc(ctx: Context) -> GcResult:
             plan.delete(part, note="stale download")
             res.freed += _size(part)
     # backups xemfg made that the state no longer points to (left after successful updates)
+    from ..host import native_mutation_host
+
+    if native_mutation_host(ctx.host):
+        # Natively on Windows gc never touches a game folder; it cleans xemfg's own cache only.
+        if ctx.registry.active():
+            plan.notes.append("game folders are not cleaned on Windows; unreferenced backups there are kept")
+        ctx.bind_native_gate(plan, None, "gc", profile_only=True)
+        return res
     for e in ctx.registry.active():
         exe_dir = Path(e.exe_dir)
         st = ctx.state(exe_dir)

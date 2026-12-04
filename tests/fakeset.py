@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import zipfile
 
 from xemfg.core.context import Context, ScriptedUI
@@ -101,18 +102,41 @@ def setup_sets(world, current: str = "t1") -> tuple[Manifest, FakeFetcher]:
     return m, FakeFetcher(routes)
 
 
+DEFAULT_GPU = {"card": 1, "slot": "0000:03:00.0", "vendor": 0x1002, "device": 0x7480, "gc": (11, 0, 2)}
+
+
 def default_sysfs(world):
-    """The world's GPUs, or one RX 7600 (RDNA 3) when the test did not add any."""
-    if any((world.sysfs / "class/drm").glob("card[0-9]")):
+    """The world's sysfs, plus a sys-default tree for one RX 7600 when no GPU was added.
+
+    On Windows the PCI address cannot be a directory name, so the tree is skipped and
+    `default_gpus()` supplies the equivalent records instead.
+    """
+    if world.gpu_specs:
+        return world.sysfs
+    if os.name != "posix":
         return world.sysfs
     from fakes import World
 
     w = World.__new__(World)
+    w.gpu_specs = []
     w.sysfs = world.tmp / "sys-default"
     if not w.sysfs.exists():
         (w.sysfs / "class/drm").mkdir(parents=True)
-        World.add_gpu(w, 1, "0000:03:00.0", 0x1002, 0x7480, (11, 0, 2))
+        World.add_gpu(w, **DEFAULT_GPU)
     return w.sysfs
+
+
+def default_gpus(world):
+    """The world's GPUs, or one RX 7600 (RDNA 3) when the test did not add any."""
+    if world.gpu_specs:
+        return world.detect_gpus()
+    if os.name != "posix":
+        from fakes import fake_gpu
+
+        return [fake_gpu(**DEFAULT_GPU)]
+    from xemfg.core.gpu import detect
+
+    return detect(default_sysfs(world))
 
 
 def make_ctx(world, fetcher, ui=None, steam_running=False, *, faugus_running=False,
@@ -130,7 +154,7 @@ def make_ctx(world, fetcher, ui=None, steam_running=False, *, faugus_running=Fal
     flag = {"steam": steam_running}
     ctx = Context(world.paths, world.locations(), ui, lambda: fetcher,
                   steam_running_fn=lambda: flag["steam"], faugus_running_fn=lambda: False,
-                  sysfs=default_sysfs(world), processes=procs,
+                  sysfs=default_sysfs(world), _gpus=default_gpus(world), processes=procs,
                   commands=commands or FakeCommands(procs), clock=clock or FakeClock())
     ctx.steam_flag = flag  # type: ignore[attr-defined]
     ctx.fake_processes = procs  # type: ignore[attr-defined]

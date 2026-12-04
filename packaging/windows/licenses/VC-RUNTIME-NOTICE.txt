@@ -1,0 +1,21 @@
+Microsoft Visual C++ Runtime notice
+===================================
+
+The packaged Python runtime includes Microsoft Visual C++ runtime DLLs (for
+example VCRUNTIME140.dll and the Universal CRT forwarders) that CPython links
+against. They are redistributed as part of the Python runtime, under Microsoft's
+redistributable terms for the Visual Studio toolset used to build CPython.
+
+This project does not modify those DLLs and does not claim any ownership of
+them. The exact files and versions are whatever the build interpreter ships in
+its installation directory; they are recorded in the generated build metadata
+of each release, not in this static note.
+
+References:
+
+* Microsoft Visual Studio redistributable licence terms:
+  https://visualstudio.microsoft.com/license-terms/
+* Python on Windows and the VC++ runtime:
+  https://docs.python.org/3/using/windows.html
+
+Review this note together with the CPython licence before a public release.

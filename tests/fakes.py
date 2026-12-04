@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 from pathlib import Path
+
+import pytest
 
 from xemfg.core import vdf
 from xemfg.core.launchers.control import ProcessInfo
@@ -35,10 +38,29 @@ TIER_FILES = {
 }
 
 
+def fake_gpu(card: int, slot: str, vendor: int, device: int, gc: tuple[int, int, int] | None = None,
+             boot_vga: bool = True, driver: str = "amdgpu"):
+    """The Gpu record `gpu.detect()` builds from a fake sysfs for these values.
+
+    Used where a real sysfs tree cannot exist: PCI slot directories contain ':', which Win32
+    reserves for drive letters, so tests inject the records instead of parsing files.
+    """
+    from xemfg.core.gpu import CHIPS, Gpu
+
+    g = Gpu(f"card{card}", slot, vendor, device, driver, boot_vga)
+    if g.vendor_id == 0x1002 and gc is not None:
+        g.gc = tuple(gc)
+        hit = CHIPS.get(g.gc)
+        if hit:
+            g.chip, g.examples, g.detected = hit
+    return g
+
+
 class World:
     def __init__(self, tmp: Path):
         self.tmp = tmp
         self.home = tmp / "home"
+        self.gpu_specs: list[dict] = []
         self.steam_root = self.home / ".local/share/Steam"
         self.faugus_data = self.home / ".local/share/faugus-launcher"
         self.faugus_config = self.home / ".config/faugus-launcher"
@@ -58,6 +80,12 @@ class World:
     # ---- GPUs (sysfs)
     def add_gpu(self, card: int, slot: str, vendor: int, device: int, gc: tuple[int, int, int] | None = None,
                 boot_vga: bool = True, driver: str = "amdgpu") -> None:
+        self.gpu_specs.append({"card": card, "slot": slot, "vendor": vendor, "device": device, "gc": gc,
+                               "boot_vga": boot_vga, "driver": driver})
+        if os.name != "posix":
+            # '<sys>/devices/pci0000:00/0000:03:00.0' is not a legal Win32 path; detect_gpus() serves
+            # the recorded specs instead of a tree, so the rest of the suite still sees the GPU.
+            return
         dev = self.sysfs / "devices/pci0000:00" / slot
         dev.mkdir(parents=True)
         (dev / "vendor").write_text(f"{vendor:#06x}\n")
@@ -76,6 +104,20 @@ class World:
         (card_dir / "device").symlink_to(dev)
         # connector nodes look like cards but are not
         (self.sysfs / f"class/drm/card{card}-DP-1").mkdir()
+
+    def detect_gpus(self):
+        """The world's GPUs: `gpu.detect()` parses the fake sysfs on POSIX, elsewhere the specs."""
+        from xemfg.core.gpu import detect
+
+        if os.name == "posix":
+            return detect(self.sysfs)
+        out, seen = [], set()
+        for spec in sorted(self.gpu_specs, key=lambda s: s["card"]):
+            if spec["slot"] in seen:
+                continue
+            seen.add(spec["slot"])
+            out.append(fake_gpu(**spec))
+        return out
 
     # ---- locations
     def locations(self) -> LauncherLocations:
@@ -357,6 +399,20 @@ class FakeProcessTable:
 
     def remove(self, proc):
         self.procs = [p for p in self.procs if p.pid != proc.pid]
+
+
+def symlink_or_skip(link: Path, target: Path, *, target_is_directory: bool = False) -> None:
+    """Create a symlink, or skip the test when Windows forbids it.
+
+    An unelevated Windows process without Developer Mode lacks SeCreateSymbolicLinkPrivilege and
+    gets WinError 1314. Everything else is a real test failure, so it is re-raised.
+    """
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as e:
+        if getattr(e, "winerror", None) == 1314:
+            pytest.skip("creating symlinks needs Developer Mode or SeCreateSymbolicLinkPrivilege on Windows")
+        raise
 
 
 def fake_runtime(tmp: Path | None = None):

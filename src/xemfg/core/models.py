@@ -10,6 +10,11 @@ from .fginput import (DllVersion, FgEvidence, StreamlineEvidence, StreamlineInte
 
 
 class Source(str, enum.Enum):
+    EPIC = "epic"
+    GOG = "gog"
+    UBISOFT = "ubisoft"
+    BATTLENET = "battlenet"
+    EA = "ea"
     STEAM = "steam"
     FAUGUS = "faugus"
     FAUGUS_PREFIX = "faugus-prefix"  # found by walking a Faugus prefix's drive_c

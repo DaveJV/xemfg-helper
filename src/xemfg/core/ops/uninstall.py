@@ -16,7 +16,7 @@ INI = "OptiScaler.ini"
 
 
 def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True, *,
-                    include_launch: bool = True, metadata: bool = True) -> Plan:
+                    include_launch: bool = True, metadata: bool = True, preview: bool = False) -> Plan:
     exe_dir = game.exe.parent
     st = ctx.state(exe_dir)
     if st is None:
@@ -46,7 +46,11 @@ def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True, *,
     ip = exe_dir / INI
     if ip.exists():
         if st.ini.created:
-            plan.delete(ip)
+            from ..fsutil import sha256_or_none
+            if st.ini.generated_sha256 and sha256_or_none(ip) == st.ini.generated_sha256:
+                plan.delete(ip)
+            else:
+                plan.warnings.append(f"{INI} has user changes or no verifiable generated ownership; left as it is")
         else:
             text = ini_mod.read_text(ip)
             ini = ini_mod.Ini(text)
@@ -88,7 +92,7 @@ def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True, *,
     if metadata and mark_registry:
         # Journal the registry (including the legacy queue) with the removed files. A copy keeps
         # the in-memory registry unchanged if execution or rollback fails.
-        snapshot = ctx.registry_snapshot_for(ctx.registry)
+        snapshot = ctx.registry_snapshot_for(ctx.registry, read_only=True) if preview else ctx.registry_snapshot_for(ctx.registry)
         registry = copy.deepcopy(ctx.registry)
         e = registry.get(game.key)
         if e:
@@ -100,6 +104,7 @@ def build_uninstall(ctx: Context, game: Game, mark_registry: bool = True, *,
             plan.notes.append("kept the legacy queued Steam launch options for review")
         staged = plan.stage_registry(registry, snapshot=snapshot)
         staged.publish = lambda: ctx.publish_registry(registry, staged.data)
+    ctx.bind_native_gate(plan, game, "uninstall")
     return plan
 
 
@@ -110,6 +115,9 @@ def _launch_removal(ctx: Context, plan: Plan, game: Game, st: GameState) -> bool
     ls = st.launch
     if not ls.target:
         return False
+    if not getattr(ctx.host, "writes_launch_options", True):
+        raise OpError(f"{game.title}: xemfg recorded {ls.target} launch options for this install on another "
+                      "host (Proton/Wine); uninstall it there. Nothing was removed.")
     try:
         target = target_for(ctx, game, ls)
     except LauncherError as e:

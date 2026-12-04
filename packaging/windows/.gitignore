@@ -1,0 +1,5 @@
+# Machine-local build settings (python and ISCC paths). Never commit this.
+local.build.psd1
+# Local scratch left by a failed build; dist/ is already ignored at the repo root.
+build/
+*.log

@@ -1,12 +1,20 @@
-"""Per-game state: <exe dir>/.xemfg/state.json. The source of truth for rollback and uninstall."""
+"""Per-game state: <exe dir>/.xemfg/state.json. The source of truth for rollback and uninstall.
+
+Loading is forward compatible: keys a newer xemfg added (top level or inside `files`, `ini` and
+`launch`) are ignored instead of failing, so a state file shared between versions or operating
+systems still loads. Required fields stay required. Ignored keys are not written back: a newer
+version must treat their absence as "written by an older xemfg".
+"""
 from __future__ import annotations
 
 import datetime as dt
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import ClassVar
 
 from .fsutil import atomic_write_bytes, read_json, write_json
+from .host import ensure_native_game_writes
 from .plan import FileSnapshot, PlanError, StagedWrite
 
 STATE_DIR = ".xemfg"
@@ -14,6 +22,14 @@ STATE_DIR = ".xemfg"
 
 def now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _known(cls, data, where: str) -> dict:
+    """The keys of `data` that `cls` declares. Missing required fields still fail in `cls(**...)`."""
+    if not isinstance(data, dict):
+        raise TypeError(f"state.json: {where} must be an object, not {type(data).__name__}")
+    names = {f.name for f in fields(cls)}
+    return {k: v for k, v in data.items() if k in names}
 
 
 @dataclass
@@ -32,6 +48,7 @@ class IniState:
     path: str = "OptiScaler.ini"
     created: bool = False
     backup: str | None = None
+    generated_sha256: ClassVar[str | None] = None  # full content owned since generation; absent in legacy/adopted state
     keys: dict[str, dict[str, str]] = field(default_factory=dict)  # xemfg-owned keys and their values
     original: dict[str, dict[str, str | None]] = field(default_factory=dict)  # values before xemfg
     spoof_ownership: list[dict] = field(default_factory=list)  # scoped spoof keys: section, key, original, last_write
@@ -88,21 +105,30 @@ class GameState:
             d = json.loads(snapshot.content) if snapshot.present else None
         if not d:
             return None
-        d["files"] = {k: ManagedFile(**v) for k, v in d.get("files", {}).items()}
-        d["ini"] = IniState(**d.get("ini", {}))
-        d["launch"] = LaunchState(**d.get("launch", {}))
+        d = _known(cls, d, "the top level")
+        files = d.get("files", {})
+        if not isinstance(files, dict):
+            raise TypeError(f"state.json: files must be an object, not {type(files).__name__}")
+        d["files"] = {k: ManagedFile(**_known(ManagedFile, v, f"files[{k!r}]")) for k, v in files.items()}
+        raw_ini = d.get("ini", {})
+        _known(IniState, raw_ini, "ini")
+        generated_sha256 = raw_ini.get("generated_sha256")
+        d["ini"] = IniState(**_known(IniState, d.get("ini", {}), "ini"))
+        d["ini"].generated_sha256 = generated_sha256
+        d["launch"] = LaunchState(**_known(LaunchState, d.get("launch", {}), "launch"))
         return cls(**d)
 
     def save(self, exe_dir: Path) -> None:
         """Write the state. The first write in schema 2 keeps the schema 1 file as state.v1.json."""
         path = self.path(exe_dir)
+        ensure_native_game_writes(path)
         if self.components:
             self.schema = 2
             old = read_json(path, None)
             bk = path.with_name("state.v1.json")
             if old and old.get("schema", 1) < 2 and not bk.exists():
                 atomic_write_bytes(bk, path.read_bytes())  # byte-for-byte copy
-        write_json(path, asdict(self))
+        write_json(path, self.to_dict())
 
     def staged_save(self, exe_dir: Path, *, snapshot: FileSnapshot | None = None) -> StagedWrite:
         """Serialize exactly like save() without writing or mutating this instance.
@@ -132,7 +158,7 @@ class GameState:
         def publish() -> None:
             self.schema = schema
 
-        data = asdict(self)
+        data = self.to_dict()
         data["schema"] = schema
         payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()  # same as write_json
         return StagedWrite(path, payload, backup_path, backup_data, note="state", publish=publish)
@@ -141,7 +167,10 @@ class GameState:
         return bool(self.components.get(component, {}).get("pinned"))
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if self.ini.generated_sha256 is not None:
+            data["ini"]["generated_sha256"] = self.ini.generated_sha256
+        return data
 
     @property
     def previous_sets(self) -> list[str]:

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Application manifest for XeMFG.exe and xemfg-cli.exe.
+
+  Contract:
+  * asInvoker - the application never requests administrator rights. A user who
+    starts it from an elevated shell is still expected to be refused write
+    access by the application itself, not by the manifest.
+  * PerMonitorV2 DPI awareness with per-monitor fallback for older Windows.
+  * longPathAware so >260-character game paths can be reached without the
+    \\?\ prefix (the application must still handle paths defensively).
+  * Windows 10 and Windows 11 compatibility declarations only. Qt 6.8+ requires
+    Windows 10 1809 or newer, and ARM64 is not claimed.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="DaveJV.XeMFG.Helper" version="1.0.0.0" processorArchitecture="amd64" />
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

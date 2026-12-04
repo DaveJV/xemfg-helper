@@ -18,7 +18,7 @@ from xemfg.core.registry import Registry
 from xemfg.core.state import GameState
 
 from fakepe import make_dll
-from fakes import RESHADE_DLL, TIER_FILES
+from fakes import RESHADE_DLL, TIER_FILES, symlink_or_skip
 from fakeset import make_ctx, setup_sets
 
 FIXED_TIME = "2026-01-01T00:00:00"
@@ -46,7 +46,7 @@ def installed(world, tmp_path):
 
 
 def files_under(root: Path) -> dict[str, bytes]:
-    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 def assert_no_binary_or_launch_changes(world, root: Path, before: dict[str, bytes],
@@ -492,7 +492,7 @@ def test_ini_symlink_is_rejected_before_writes(installed, tmp_path):
     real = tmp_path / "real.ini"
     real.write_bytes(original)
     path.unlink()
-    path.symlink_to(real)
+    symlink_or_skip(path, real)
     with pytest.raises(OpError, match="symlink"):
         sw.build_switch(ctx, game, FSRFG30)
     assert path.is_symlink() and real.read_bytes() == original
@@ -508,7 +508,7 @@ def test_symlink_appearing_after_preview_is_rejected_before_writes(installed, tm
     real.write_bytes(target.read_bytes())
     original = real.read_bytes()
     target.unlink()
-    target.symlink_to(real)
+    symlink_or_skip(target, real)
 
     with pytest.raises(PlanError, match="symlink"):
         plan.execute(root / ".xemfg")

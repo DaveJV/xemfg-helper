@@ -16,6 +16,8 @@ from xemfg.core.plan import FileSnapshot, Plan, PlanError, StalePlanError
 from xemfg.core.registry import Registry
 from xemfg.core.state import GameState
 
+from fakes import symlink_or_skip
+
 
 INI_BYTES = b"[XeFG]\r\nEnabled=true\r\n"
 NEW_INI_BYTES = b"[XeFG]\r\nEnabled=false\r\n"
@@ -86,7 +88,7 @@ def new_state(components: dict | None = None) -> GameState:
 
 
 def snapshot(root: Path) -> dict[str, bytes]:
-    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 @pytest.fixture
@@ -396,7 +398,7 @@ def test_staged_state_symlink_target_is_rejected_at_staging(env, tmp_path):
     real = tmp_path / "real-state.json"
     real.write_bytes(state_v1_bytes())
     env["state"].unlink()
-    env["state"].symlink_to(real)
+    symlink_or_skip(env["state"], real)
     source = FileSnapshot.capture(env["state"])
     state = GameState.load(env["exe"], snapshot=source)
     before = snapshot(env["root"])
@@ -415,7 +417,7 @@ def test_symlink_appearing_after_staging_is_rejected_before_mutation(env, tmp_pa
     real = tmp_path / "real-state.json"
     real.write_bytes(env["state"].read_bytes())
     env["state"].unlink()
-    env["state"].symlink_to(real)
+    symlink_or_skip(env["state"], real)
 
     with pytest.raises(PlanError, match="symlink"):
         plan.execute(env["journal"])
@@ -431,7 +433,7 @@ def test_symlink_appearing_after_staging_is_rejected_before_mutation(env, tmp_pa
 def test_staged_backup_symlink_is_rejected_at_staging(env, tmp_path):
     backup = env["exe"] / ".xemfg/state.v1.json"
     target = tmp_path / "dangling-target.json"
-    backup.symlink_to(target)
+    symlink_or_skip(backup, target)
     source = FileSnapshot.capture(env["state"])
     state = GameState.load(env["exe"], snapshot=source)
     state.components = {"optiscaler": {"version": "v1", "pinned": False}}
@@ -516,4 +518,4 @@ def test_empty_and_writes_are_considered(env):
     plan.stage_state(new_state(), env["exe"])
     assert not plan.empty
     assert "state.json" in plan.render()
-    assert plan.render().count(".xemfg/state.v1.json") == 1
+    assert plan.render().count(str(Path(".xemfg/state.v1.json"))) == 1

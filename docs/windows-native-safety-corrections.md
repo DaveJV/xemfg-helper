@@ -1,0 +1,15 @@
+# Native safety corrections and integration boundary
+
+The integrated backend, tests and docs were copied from the native deployment worktree. Production native writes remain disabled; all native mutation tests require the explicit activated NativeTestDeployment capability and marked temporary fixture roots.
+
+Safety acceptance coverage converts the independent audit's destructive repro assertions into preservation assertions: external edits and hardlink substitutions must survive rollback, rollback conflicts retain recovery journals, legacy created INIs without recorded full-content ownership survive uninstall, and arbitrary native after callbacks are refused. Additional cases exercise generated-INI edits and adoption failure between registry persistence and memory publication.
+
+Adoption uses staged state and registry writes and a copied registry. Memory publication occurs after all writes and callbacks succeed. This is exception rollback atomicity, not crash atomicity. Created INIs carry a full-content SHA-256 only while their generated content remains owned; repair and FG switching relinquish ownership on external edits. Adopted and legacy INIs do not acquire deletion ownership.
+
+## Explicit seams for the separate primitive worker
+
+Plan._rollback_fingerprint and the verified branch of Plan._do are temporary path-level conflict checks. Plan._do_staged applies the same fingerprint before undo. Replace these with the worker's verified-handle identity/content/link validation and guarded restoration; do not enable production writes based on these checks. Parent reparse/link substitutions are checked, but path-based validation remains subject to TOCTOU and same-type directory replacement races. Directory recreation during ordinary rollback prevents treating every ancestor identity change as external.
+
+Plan._save, UndoJournal and the execute journal lifecycle are the durable-journal integration boundary. Journals currently survive detected rollback conflicts, but are not durable crash-recovery records: process death, fsync ordering and restart recovery remain unimplemented here. State and registry staged writes must participate in that worker's durable transaction, with publication only after successful commit. No new Win32 handle or durable journal primitive is implemented in this correction.
+
+Validation (actual XeMFG-Dev venv, PYTHONPATH=src, 7-Zip on PATH, isolated fixture profiles): final full suite 839 passed, 24 skipped in 262.54s; native deployment plus acceptance 45 passed; FG-switch plus acceptance 42 passed, 4 skipped; state forward compatibility plus acceptance 27 passed. git diff --check passed. Final full log: full-regression-final.txt. The first full run exposed a legacy serialization regression (835 passed, 24 skipped, 1 failed); fixed without changing existing assertions. A stale intermediate full run was interrupted and superseded by the final run. Independent audit thread lookup returned thread_not_found; its on-disk repro file was read and converted here.

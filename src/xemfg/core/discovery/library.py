@@ -35,7 +35,9 @@ def _identity(path: Path) -> Path:
 
 
 def discover_all(locations, config, walk_prefixes: bool = True, *,
-                 installed_exes: Mapping[str, str] | None = None) -> Library:
+                 installed_exes: Mapping[str, str] | None = None, host=None) -> Library:
+    if host is not None and host.name == "windows":
+        return discover_windows(locations, config)
     games: list[Game] = []
     errors: list[str] = []
     st = steam.find_steam(locations.steam_roots)
@@ -97,3 +99,42 @@ def diff_snapshot(lib: Library, snapshot: Path, update: bool = True) -> None:
         lib.removed = [dict(v, key=k) for k, v in old.items() if k not in current]
     if update:
         write_json(snapshot, {"games": current})
+
+
+def discover_windows(locations, config) -> Library:
+    """Read-only native library; Steam is optional and never supplies Proton options."""
+    from ..windows.steam_locate import locate_steam, path_key
+    from ..windows.nonsteam_discover import discover_nonsteam
+
+    errors = []
+    games = []
+    try:
+        located = locate_steam(extra=locations.steam_roots)
+    except Exception as exc:
+        located = None
+        errors.append(f"Steam location: {exc}")
+    st = located.install if located else None
+    if located:
+        errors.extend(located.warnings)
+        try:
+            games.extend(steam.discover(st, config.exe_overrides, native=True))
+        except Exception as exc:
+            errors.append(f"Steam: {exc}")
+    result = discover_nonsteam(roots=config.roots, preserve_keys=config.exe_overrides.keys())
+    errors.extend(result.errors)
+    errors.extend(f"Discovery truncated: {item}" for item in result.truncations)
+    covered = {path_key(g.install_dir) for g in games}
+    keys = {g.key.casefold() for g in games}
+    for c in result.candidates:
+        if "Discovery truncated:" in c.exe_reason:
+            errors.append(f"{c.title}: {c.exe_reason}")
+        if c.key.casefold() in keys or path_key(c.install_dir) in covered:
+            continue
+        g = Game(c.key, c.title, Source(c.source.value), c.install_dir,
+                 c.exe, list(c.exe_candidates), c.exe_reason)
+        override = config.exe_overrides.get(g.key)
+        if override and Path(override).is_file():
+            g.exe, g.exe_reason = Path(override), "chosen earlier"
+        games.append(g)
+        keys.add(g.key.casefold())
+    return Library(sorted(games, key=lambda g: g.title.casefold()), steam=st, errors=errors)

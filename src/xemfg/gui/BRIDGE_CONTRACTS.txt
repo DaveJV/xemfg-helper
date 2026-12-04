@@ -1,0 +1,105 @@
+GUI bridge contracts
+====================
+
+MainWindow(worker=CoreWorker(factory)) is production; MainWindow(FixtureBackend()) is demo only,
+and every demo surface (banner, status, --demo flag, Updates and Settings pages) says so.
+Production never shows fixture data.
+
+CoreWorker(context_factory) must be constructed, called and retained on the GUI thread. Its factory
+takes a synchronous UI adapter and creates a fresh, exclusively worker-owned Context; do not pass a
+Context already used elsewhere. Factory, library, compatibility and configuration operations run on
+one persistent serial QThread. No Context, mutable core Game or CompatReport crosses to the GUI.
+The factory must not retain/use the UI adapter from other threads.
+
+Operations
+----------
+submit('scan'|'report') returns a monotonically increasing request ID. Both perform a fresh
+library(refresh=True, snapshot=False) and compat(game) for each game. Report means the same
+compatibility scan, not the core health/diagnose operations.
+
+Explicit profile configuration operations:
+  add_root(path)        Context.add_root -> Config.roots
+  remove_root(path)     Context.remove_root -> Config.roots
+  add_game(path)        Context.add_root(game.install_dir), then Config.exe_overrides[game.key]
+                        and Context.save_config for a chosen executable
+  set_executable(choice) Config.exe_overrides[game.key] + Context.save_config; the path must be an
+                        .exe inside that game's install folder
+  save_settings(change) only dmfg_target, default_proxy, fsr4 and the render GPU slot, through
+                        Config + save_config; an unset/unknown slot is never guessed
+
+These paths are explicit user actions (a dialog choice or a Save button). They never write a game
+file, .xemfg/state.json, registry or launch option. Tests inject an in-memory fake or a real Context
+whose profile paths point under pytest's temporary directory; no test writes the developer's own
+config.
+
+Game actions use submit('apply_game'|'restore_game'|'adopt_game', GameChange(key, selection)) on the
+SAME worker. operations.py validates supported choices, builds through ops.apply.build/build_uninstall,
+shows the exact plan and explicitly confirms it, then calls ops.run.execute_plans. adopt_game uses
+the existing core plan for a recognized manual XeMFG pair and writes only .xemfg/state.json and the
+registry; it never claims pre-existing files for deletion, assumes no missing original DLL backup,
+and is offered only when the proxy and MFGUnlocker hashes match the same known set. Linux uses
+its existing runner, including separate launcher consent. Windows requires an injected, scoped
+NativeTestDeployment and activates it only on the owning worker. Normal/frozen Windows remains
+locked. Unknown operation names (apply, install, launch, etc.) are still refused.
+A completed action returns ApplyResult(ok, message, written) and MainWindow rescans after success,
+cancellation or failure. Restore means original-file restoration and uninstall, not draft reset;
+demo mode retains its synthetic draft-reset behavior. Restore conflicts retain state/backups.
+
+completed emits immutable Outcome(request_id, status, report, error), with status
+ok/cancelled/error/blocked. A successful scan/report is a frozen ScanReport containing a frozen
+Snapshot and a tuple of discovery errors. A successful configuration change is a frozen ChangeResult.
+Nested fields are copied to strings/tuples/frozen GUI models. Exceptions produce type and message
+strings; there is no automatic retry. A later request can proceed after an error.
+
+prompt emits frozen Prompt(request_id, prompt_id, kind, message, options). respond(prompt, answer)
+accepts exactly bool for confirm, or None/zero-based valid int for pick. Invalid/stale answers return
+False. There is no implicit yes, default selection or timeout acceptance. confirm_launcher_shutdown
+also requires an explicit response. The worker waits on a condition while the GUI event loop remains
+free. notice carries frozen log/warning/progress events. All GUI-facing delivery uses explicit Qt
+queued connections; strings must be displayed as literal text.
+
+cancel(id) sets a cooperative token and wakes pending prompts. Once a confirmed core transaction
+starts, cancellation waits for execution/rollback; a committed result is never relabelled cancelled.
+Read-only successes may still be suppressed when cancellation races with queued delivery. Uninterruptible core I/O must finish before the next
+checkpoint. close() is nonblocking, rejects new work, cancels all jobs and wakes prompts. Keep the
+worker and Qt event loop alive until stopped; defer window/application destruction until then.
+wait(timeout_ms) exists for bounded teardown, not normal GUI use. Never terminate the QThread.
+
+Snapshot data
+-------------
+production.py reads core metadata; operations.py owns core action imports; app.py creates Context lazily. Read-only inputs:
+Context.library/compat/gpu_selection/manifest/config.roots/paths, discovery.roots.game_from_path,
+ops.apply.target_versions/Request, fsr4choice.list_options, and optional core.presenters,
+core.choices.fsr4_choices_available and core.artwork. production.py keeps plain fallbacks for the
+presentation helpers and for the bounded local Steam artwork lookup until those shared modules are
+present.
+
+Apply/Restore are enabled only for real Linux contexts or explicitly injected Windows fixtures.
+Snapshots carry observed management status, supported defaults/current choices, and write_enabled.
+Locked Windows shows live readiness blockers and labels static proxy evidence as an estimate,
+not runtime proof. No production activation flag or new filesystem transaction system is provided.
+
+Settings shows the existing machine-wide defaults (dmfg_target, default_proxy, fsr4) and the
+render GPU selection with the same semantics as `xemfg gpu --pick`, plus the saved custom roots
+and the read-only config/data/cache locations. Every detected adapter is listed separately;
+with several GPUs and no choice, FSR4 stays unavailable rather than assuming one. Removing a
+root stops future scans and keeps game files and install records.
+
+Updates shows only local metadata: the app version, whether config.toml exists, the local manifest
+source/current set and the newest versions that manifest knows. It states explicitly that nothing is
+checked online, downloaded or changed automatically. If the local manifest cannot be read, the page
+says the metadata is unavailable rather than inventing a status.
+
+Validation uses the existing shared XeMFG-Dev venv, QT_QPA_PLATFORM=offscreen, PYTHONPATH pointing to
+this checkout's src, and a unique short pytest --basetemp. Offscreen Windows checks cannot establish
+interactive Linux/window-manager behavior.
+
+SteamGridDB merge follow-up
+--------------------------
+SGDB_OPERATIONS shares the same serial worker queue with GAME_OPERATIONS; scans resolve
+local art only. Network calls, key changes and cache replacement require explicit sgdb_*
+actions. Entering a key is one explicit check (sgdb_accept_key) that stores it only after
+SteamGridDB accepts it; a failed check never replaces a working saved key. The startup check
+supplies empty in-memory credentials. Native production Plan
+preview is pure; the actual live-readiness adapter is fixture-tested through Apply/Restore,
+while real activation remains locked. See docs/windows-beta-candidate.md for current evidence.

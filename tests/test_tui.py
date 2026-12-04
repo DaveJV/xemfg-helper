@@ -5,7 +5,7 @@ from xemfg.core.state import GameState
 from xemfg.tui.app import CustomDirectoriesScreen, PickScreen, PlanScreen, XemfgApp
 
 from fakes import FakeClock, FakeCommands, FakeProcessTable, TIER_FILES, make_pe
-from fakeset import default_sysfs, make_ctx, setup_sets
+from fakeset import default_gpus, default_sysfs, make_ctx, setup_sets
 
 
 def factory(world, fetcher):
@@ -14,7 +14,7 @@ def factory(world, fetcher):
 
         return Context(world.paths, world.locations(), ui, lambda: fetcher,
                        steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                       sysfs=default_sysfs(world), **fake_runtime(world.tmp))
+                       sysfs=default_sysfs(world), _gpus=default_gpus(world), **fake_runtime(world.tmp))
 
     return make
 
@@ -23,8 +23,8 @@ def launcher_factory(world, fetcher, procs, commands):
     def make(ui):
         return Context(world.paths, world.locations(), ui, lambda: fetcher,
                        steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                       sysfs=default_sysfs(world), processes=procs, commands=commands,
-                       clock=FakeClock())
+                       sysfs=default_sysfs(world), _gpus=default_gpus(world), processes=procs,
+                       commands=commands, clock=FakeClock())
 
     return make
 
@@ -38,11 +38,16 @@ async def wait_for_plan_titled(app, pilot, needle, tries=400):
                          + " || ".join(l.text for l in app.query_one("#log").lines[-5:]))
 
 
+def plan_mounted(screen) -> bool:
+    """A PlanScreen is the current screen before its buttons exist; wait for compose()."""
+    return len(screen.query("#cancel")) > 0 and (not screen.apply_label or len(screen.query("#ok")) > 0)
+
+
 async def dismiss_picks_until_plan(app, pilot, tries=400):
     """Answer any FSR4/proxy pickers until the plan preview appears."""
     for _ in range(tries):
         await pilot.pause(0.02)
-        if isinstance(app.screen, PlanScreen):
+        if isinstance(app.screen, PlanScreen) and plan_mounted(app.screen):
             return app.screen
         if isinstance(app.screen, PickScreen):
             await pilot.press("enter")
@@ -53,7 +58,7 @@ async def wait_for_screen(app, pilot, kind, tries=200):
     """Wait until a modal is shown (a worker may be blocked waiting for it, so do not wait for workers)."""
     for _ in range(tries):
         await pilot.pause(0.02)
-        if isinstance(app.screen, kind):
+        if isinstance(app.screen, kind) and (kind is not PlanScreen or plan_mounted(app.screen)):
             return app.screen
     raise AssertionError(f"no {kind.__name__}; log: " + " || ".join(l.text for l in app.query_one("#log").lines[-5:]))
 
@@ -401,7 +406,7 @@ async def test_tui_install_rejects_a_launcher_replaced_during_consent(world, tmp
         # the preview snapshot covered the original tray; replace it while the modal is open
         procs.remove_launcher("faugus")
         procs.add_faugus(tray_only=True)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
         await settle(app, pilot)
         log = " ".join(line.text for line in app.query_one("#log").lines)
     assert "changed after you approved" in log
@@ -519,7 +524,8 @@ async def test_tui_batch_rebuild_failure_does_not_restart_unused_launcher(world,
                 raise OpError('injected Faugus rebuild failure')
             return real(ctx, game, req, **kwargs)
         monkeypatch.setattr(apply, 'build', rebuild)
-        await pilot.click('#ok')
+        assert app.screen.apply_label, str(app.screen.text)
+        app.screen.query_one('#ok').press()
         await settle(app, pilot)
     assert commands.calls.count(['/usr/bin/steam', '-shutdown']) == 1
     assert commands.spawns == [['/usr/bin/steam']]

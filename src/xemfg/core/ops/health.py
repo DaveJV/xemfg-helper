@@ -192,10 +192,22 @@ class Unmanaged:
     fsr4: str | None
     fsr4_variant: tuple[str, str, str] | None  # (set, family, dir)
     notes: list[str] = field(default_factory=list)
+    plugin_sets: tuple[str, ...] = ()  # every set whose MFGUnlocker.asi hash matches
+    # The exact bytes this inspection hashed and matched. Adoption pins these instead of
+    # reading the files again after recognition.
+    proxy_sha256: str | None = None
+    plugin_sha256: str | None = None
+    upscaler_sha256: str | None = None
 
     @property
     def matches_set(self) -> str | None:
-        return self.set_match if self.set_match and self.set_match == self.plugin_set else None
+        """The set both the OptiScaler build and the plugin belong to, never a guess.
+
+        A plugin digest can be shared by several manifest sets; that is not ambiguous when the
+        OptiScaler build pins exactly one of them.
+        """
+        return self.set_match if self.set_match and self.set_match in (
+            self.plugin_sets or ((self.plugin_set,) if self.plugin_set else ())) else None
 
 
 def inspect_unmanaged(ctx: Context, game: Game) -> Unmanaged | None:
@@ -208,7 +220,11 @@ def inspect_unmanaged(ctx: Context, game: Game) -> Unmanaged | None:
     set_match = m.optiscaler_set_by_hash().get(proxy_sha or "")
     plugin = exe_dir / "OptiScaler/plugins/MFGUnlocker.asi"
     psha = sha256_or_none(plugin)
-    plugin_set = next((sid for sid, s in m.sets.items() if s.mfgu.inner_sha256.get("MFGUnlocker.dll") == psha), None)
+    plugin_sets = tuple(sid for sid, s in m.sets.items()
+                        if psha is not None and s.mfgu.inner_sha256.get("MFGUnlocker.dll") == psha)
+    plugin_set = (plugin_sets[0] if len(plugin_sets) == 1 else
+                  set_match if set_match in plugin_sets else
+                  plugin_sets[0] if plugin_sets else None)
     up = exe_dir / "OptiScaler/amd_fidelityfx_upscaler_dx12.dll"
     usha = sha256_or_none(up)
     variant = None
@@ -218,11 +234,26 @@ def inspect_unmanaged(ctx: Context, game: Game) -> Unmanaged | None:
                 if hh == usha:
                     variant = (sid, fam.name, d)
     u = Unmanaged(r.optiscaler_proxy, r.optiscaler_version or optiscaler_version(exe_dir / r.optiscaler_proxy),
-                  set_match, plugin_set, cyboman_build(up) if up.exists() else None, variant)
+                  set_match, plugin_set, cyboman_build(up) if up.exists() else None, variant,
+                  plugin_sets=plugin_sets, proxy_sha256=proxy_sha, plugin_sha256=psha,
+                  upscaler_sha256=usha)
     if not plugin.exists():
         u.notes.append("no MFGUnlocker.asi plugin")
-    elif plugin_set is None:
+    elif not plugin_sets:
         u.notes.append("MFGUnlocker.asi is not from any known set")
+    elif len(plugin_sets) > 1:
+        if set_match in plugin_sets:
+            u.notes.append(f"MFGUnlocker.asi is shared by sets {', '.join(plugin_sets)}; "
+                           f"the OptiScaler build pins {set_match}")
+        else:
+            u.notes.append(f"MFGUnlocker.asi matches several sets ({', '.join(plugin_sets)}); "
+                           "the OptiScaler build pins none of them")
     if set_match is None:
         u.notes.append(f"{r.optiscaler_proxy} is not a known dashdogy OptiScaler build (stock OptiScaler?)")
+    elif not plugin_sets:
+        u.notes.append(f"{r.optiscaler_proxy} matches set {set_match}, but MFGUnlocker.asi is not "
+                       "from a known set; they are not a known pair")
+    elif set_match not in plugin_sets:
+        u.notes.append(f"{r.optiscaler_proxy} matches set {set_match}, but MFGUnlocker.asi matches "
+                       f"{plugin_set}; they are not a known pair")
     return u

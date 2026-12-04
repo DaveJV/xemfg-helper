@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Callable
@@ -31,17 +32,66 @@ class ExtractError(RuntimeError):
     pass
 
 
+def _windows_system_tar() -> Path | None:
+    """The tar.exe Windows ships in its own system directory (bsdtar, handles .zip and .7z).
+
+    A 32-bit process on 64-bit Windows sees System32 redirected to SysWOW64, so use Sysnative
+    there. Nothing is taken from PATH: a stray tar.exe in the working directory must never run.
+    """
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    dirs = ["Sysnative", "System32"] if os.environ.get("PROCESSOR_ARCHITEW6432") else ["System32"]
+    for name in dirs:
+        candidate = Path(root) / name / "tar.exe"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _windows_7zip() -> list[Path]:
+    """Normal 7-Zip installs, used only as a fallback when the built-in tar cannot extract."""
+    roots = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+             os.environ.get("ProgramW6432")]
+    found = []
+    for root in roots:
+        if not root:
+            continue
+        candidate = Path(root) / "7-Zip" / "7z.exe"
+        if candidate.is_file() and candidate not in found:
+            found.append(candidate)
+    return found
+
+
+def _extractors(archive: Path, tmp: Path) -> list[tuple[str, list[str]]]:
+    """Extractor label and argv, in the order they are tried."""
+    if sys.platform == "win32":
+        out = []
+        tar = _windows_system_tar()
+        if tar is not None:
+            out.append(("Windows tar", [str(tar), "-xf", str(archive), "-C", str(tmp)]))
+        for exe in _windows_7zip():
+            out.append(("7-Zip", [str(exe), "x", "-y", f"-o{tmp}", str(archive)]))
+        return out
+    out = []
+    for name, args in (("bsdtar", ["-xf", str(archive), "-C", str(tmp)]),
+                       ("7z", ["x", "-y", f"-o{tmp}", str(archive)])):
+        exe = shutil.which(name)
+        if exe:
+            out.append((name, [exe, *args]))
+    return out
+
+
 def extract(archive: Path, dest: Path) -> None:
-    """Extract with bsdtar, falling back to 7z. Extracts to a temp dir, then moves into place."""
+    """Extract to a temp dir, then move into place. Uses Windows' own tar or bsdtar/7z on Linux."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(dir=dest.parent, prefix=f".{dest.name}."))
     errors = []
     try:
-        for cmd in (["bsdtar", "-xf", str(archive), "-C", str(tmp)],
-                    ["7z", "x", "-y", f"-o{tmp}", str(archive)]):
-            if not shutil.which(cmd[0]):
-                errors.append(f"{cmd[0]} not installed")
-                continue
+        commands = _extractors(archive, tmp)
+        if not commands:
+            raise ExtractError(
+                f"could not extract {archive.name}: no archive extractor found "
+                "(Windows tar.exe or 7-Zip; bsdtar or 7z on Linux)")
+        for label, cmd in commands:
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode == 0:
                 _check_tree(tmp)
@@ -49,7 +99,7 @@ def extract(archive: Path, dest: Path) -> None:
                     shutil.rmtree(dest)
                 tmp.rename(dest)
                 return
-            errors.append(f"{cmd[0]}: {r.stderr.strip()[-300:]}")
+            errors.append(f"{label}: {r.stderr.strip()[-300:]}")
             shutil.rmtree(tmp)
             tmp.mkdir()
         raise ExtractError(f"could not extract {archive.name}: {'; '.join(errors)}")

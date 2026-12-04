@@ -1,13 +1,13 @@
 """Platform-specific locations and names.
 
-Everything that differs between operating systems lives here, so a Windows
-adapter can be added later without touching the rest of the core.
-Only Linux is implemented.
+Everything that differs between operating systems lives here or in `host.py`. The public
+defaults (`Paths.default`, `LauncherLocations.default`, `process_running`) ask the current
+`Host`; the per-OS functions below are what the hosts call. This module imports nothing from
+the rest of the core at import time, so `host.py` can import it without a cycle.
 """
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,14 +41,9 @@ class Paths:
 
     @classmethod
     def default(cls) -> "Paths":
-        if sys.platform == "win32":  # pragma: no cover - placeholder for a future port
-            base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "xemfg"
-            return cls(base / "config", base / "data", base / "cache")
-        return cls(
-            _xdg("XDG_CONFIG_HOME", ".config") / "xemfg",
-            _xdg("XDG_DATA_HOME", ".local/share") / "xemfg",
-            _xdg("XDG_CACHE_HOME", ".cache") / "xemfg",
-        )
+        from .host import current_host
+
+        return current_host().paths()
 
     @property
     def config_file(self) -> Path:
@@ -81,21 +76,9 @@ class LauncherLocations:
 
     @classmethod
     def default(cls) -> "LauncherLocations":
-        home = Path.home()
-        data = _xdg("XDG_DATA_HOME", ".local/share")
-        conf = _xdg("XDG_CONFIG_HOME", ".config")
-        flatpak_steam = home / ".var/app/com.valvesoftware.Steam"
-        flatpak_faugus = home / ".var/app/io.github.Faugus.faugus-launcher"
-        return cls(
-            steam_roots=[
-                data / "Steam",
-                home / ".steam/steam",
-                home / ".steam/root",
-                flatpak_steam / ".local/share/Steam",
-            ],
-            faugus_data=[data / "faugus-launcher", flatpak_faugus / "data/faugus-launcher"],
-            faugus_config=[conf / "faugus-launcher", flatpak_faugus / "config/faugus-launcher"],
-        )
+        from .host import current_host
+
+        return current_host().launcher_locations()
 
 
 def dll_override_name(proxy: str) -> str:
@@ -104,8 +87,43 @@ def dll_override_name(proxy: str) -> str:
 
 
 def process_running(names: tuple[str, ...]) -> bool:
+    """True if a process matching one of `names` runs. Asks the current host (Windows: refuses)."""
+    from .host import current_host
+
+    return current_host().process_running(names)
+
+
+# ------------------------------------------------------------------ Linux
+
+
+def linux_paths() -> Paths:
+    return Paths(
+        _xdg("XDG_CONFIG_HOME", ".config") / "xemfg",
+        _xdg("XDG_DATA_HOME", ".local/share") / "xemfg",
+        _xdg("XDG_CACHE_HOME", ".cache") / "xemfg",
+    )
+
+
+def linux_launcher_locations() -> LauncherLocations:
+    home = Path.home()
+    data = _xdg("XDG_DATA_HOME", ".local/share")
+    conf = _xdg("XDG_CONFIG_HOME", ".config")
+    flatpak_steam = home / ".var/app/com.valvesoftware.Steam"
+    flatpak_faugus = home / ".var/app/io.github.Faugus.faugus-launcher"
+    return LauncherLocations(
+        steam_roots=[
+            data / "Steam",
+            home / ".steam/steam",
+            home / ".steam/root",
+            flatpak_steam / ".local/share/Steam",
+        ],
+        faugus_data=[data / "faugus-launcher", flatpak_faugus / "data/faugus-launcher"],
+        faugus_config=[conf / "faugus-launcher", flatpak_faugus / "config/faugus-launcher"],
+    )
+
+
+def linux_process_running(names: tuple[str, ...], proc: Path = Path("/proc")) -> bool:
     """True if a process whose comm/cmdline matches one of `names` is running (Linux /proc)."""
-    proc = Path("/proc")
     if not proc.is_dir():  # pragma: no cover
         return False
     for p in proc.iterdir():
@@ -120,3 +138,12 @@ def process_running(names: tuple[str, ...]) -> bool:
         if comm in names or base in names:
             return True
     return False
+
+
+# ------------------------------------------------------------------ Windows
+
+
+def windows_paths() -> Paths:
+    """%LOCALAPPDATA%/xemfg/{config,data,cache}: user data the installer never touches."""
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "xemfg"
+    return Paths(base / "config", base / "data", base / "cache")

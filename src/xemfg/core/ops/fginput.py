@@ -35,6 +35,7 @@ from ..context import Context
 from ..fginput import DLSSG, DLSSG_ABSENT, DLSSG_MANUAL, DLSSG_UNSUPPORTED, FG_INPUTS
 from ..fsutil import sha256_or_none
 from ..gpu import Gpu
+from ..host import GameWritesBlocked, native_write_blocks
 from ..iniownership import OwnedKey, apply_spoof_keys, restore_spoof_keys
 from ..migrate import upgrade_registry, upgrade_state
 from ..models import Game, Tier
@@ -101,6 +102,21 @@ def _drop_meta(mapping: dict, section: str, key: str) -> None:
 def _state_meta(state: GameState) -> tuple:
     return (copy.deepcopy(state.options), copy.deepcopy(state.ini.keys),
             copy.deepcopy(state.ini.spoof_ownership), copy.deepcopy(state.ini.original))
+
+
+def _require_writable(ctx: Context, paths: list[Path]) -> None:
+    """Refuse every fginput write on a blocked host or natively on Windows.
+
+    `switch()` stages INI, state and registry itself, so it must run the same gates as the
+    shared install/uninstall paths even when only the INI would change. Nothing is written
+    when this raises; an empty plan (no-op) never reaches it.
+    """
+    if not paths:
+        return
+    ctx.require_game_writes(paths)
+    blocks = native_write_blocks([Path(p) for p in paths])
+    if blocks:
+        raise GameWritesBlocked(blocks)
 
 
 def _snapshot(path: Path, role: str) -> FileSnapshot:
@@ -389,10 +405,25 @@ def _prepare(ctx: Context, game: Game, choice: str) -> _Prepared:
     state.options["fg_input"] = (recorded_option if normalize_input(recorded_option) == canonical
                                  else canonical)
 
+    if state.ini.generated_sha256:
+        import hashlib
+        if ini_snapshot.sha256 == state.ini.generated_sha256:
+            state.ini.generated_sha256 = hashlib.sha256(new_text.encode("utf-8", errors="surrogateescape")).hexdigest()
+        else:
+            state.ini.generated_sha256 = None
     state_changed = _state_meta(state) != meta_before
     if state_changed:
         state.updated_at = now()
     registry_changed = _update_registry(game, state, registry)
+
+    # A switch that changes only the INI still bypasses the registry/state writers' own native
+    # Windows interlock. Gate the exact writes this plan would make, before anything is staged.
+    writes = [ini_path] if new_text != text else []
+    if state_changed:
+        writes.append(state_snapshot.path)
+    if registry_changed:
+        writes.append(registry_snapshot.path)
+    _require_writable(ctx, writes)
 
     # The plan derived INI/metadata decisions from these exact bytes. Bind all three files, even
     # when only one of them changes, so a concurrent overlay cannot be silently overwritten.
@@ -410,6 +441,7 @@ def _prepare(ctx: Context, game: Game, choice: str) -> _Prepared:
         staged = plan.stage_registry(registry, snapshot=registry_snapshot)
         # Also publish for callers that execute build_switch() directly (TUI).
         staged.publish = lambda: setattr(ctx, "_registry", registry)
+    ctx.bind_native_gate(plan, game, "fg-input")
     return _Prepared(plan, state, registry, registry_staged=registry_changed)
 
 

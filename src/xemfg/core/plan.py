@@ -24,6 +24,13 @@ staging time) is kept.
 This is a single-process, best-effort file transaction. It does not lock against other
 processes and the in-memory undo list does not survive a crash. Staged targets and backups
 must be regular file paths; symlink targets are rejected rather than replaced.
+
+Native Windows: a plan executed natively on Windows (or for a Windows host model) must carry a
+`native_gate` bound by `Context.bind_native_gate`; without one `execute()` refuses before any
+mutation. The gate runs the shared native preflight on the complete target set immediately
+before the journal is created, re-checks each target right before it is mutated, verifies each
+copy/write afterwards, and every rollback restore is verified against its journal copy.
+Linux plans have no gate and behave exactly as before.
 """
 from __future__ import annotations
 
@@ -184,6 +191,9 @@ class Plan:
     base: Path | None = None  # for shorter paths in render
     launch_changes: list = field(default_factory=list)  # launchers.session.LaunchChange
     launcher_session: object | None = None  # launchers.session.LauncherSession
+    subject: object | None = None  # the Game this plan changes (native gate binding)
+    native_gate: object | None = None  # windows.deploy.NativePlanGate / ProfileOnlyGate
+    after_targets: list[Path] = field(default_factory=list)  # files the `after` callbacks write
 
     def copy(self, src: Path, dest: Path, note: str = "") -> None:
         self.ops.append(FileOp("copy", dest, src=src, note=note))
@@ -382,6 +392,10 @@ class Plan:
             self._check_expectations()
         except BaseException:
             raise
+        gate = self._native_gate()
+        if gate is not None:
+            # Immediately before any mutation, and before a launcher session could act.
+            gate.before_mutation(staged, journal_root if journal_root and journal_root.exists() else None)
         if session is not None and self.launch_changes:
             staged += session.prepare(self.launch_changes)
         try:
@@ -398,13 +412,29 @@ class Plan:
             if session is not None and self.launch_changes:
                 session.verify_closed()
             for i, o in enumerate(self.ops):
-                self._do(o, jroot / str(i), undo)
+                if gate is not None:
+                    gate.before_op(o)
+                if gate is None:
+                    self._do(o, jroot / str(i), undo)
+                else:
+                    self._do(o, jroot / str(i), undo, verify=True)
+                if gate is not None:
+                    gate.after_op(o)
             for i, sw in enumerate(staged):
                 if session is not None:
                     session.before_write(sw)
-                self._do_staged(sw, jroot / f"staged-{i}", undo)
+                if gate is not None:
+                    gate.before_staged(sw)
+                if gate is None:
+                    self._do_staged(sw, jroot / f"staged-{i}", undo)
+                else:
+                    self._do_staged(sw, jroot / f"staged-{i}", undo, verify=True)
+                if gate is not None:
+                    gate.after_staged(sw)
             if session is not None and self.launch_changes:
                 session.commit(self.launch_changes)
+            if gate is not None and self.after:
+                gate.before_after_callbacks()
             for fn in self.after:
                 fn()
             for sw in staged:
@@ -436,6 +466,20 @@ class Plan:
         finally:
             if not keep_undo and incomplete is None:
                 shutil.rmtree(jroot, ignore_errors=True)
+
+    def _native_gate(self):
+        """The bound native gate, or None on Linux. Natively on Windows a plan without a gate is
+        refused here, before anything is written."""
+        if self.native_gate is not None:
+            return self.native_gate
+        from .host import (NATIVE_WINDOWS_DISABLED, GameWritesBlocked, WriteBlock,
+                           native_game_writes_blocked)
+
+        if native_game_writes_blocked():
+            raise GameWritesBlocked([WriteBlock(o.dest, "native-windows-disabled", NATIVE_WINDOWS_DISABLED)
+                                     for o in self.ops]
+                                    or [WriteBlock(Path(), "native-windows-disabled", NATIVE_WINDOWS_DISABLED)])
+        return None
 
     def _check_conflicts(self, staged: list[StagedWrite] | None = None) -> None:
         staged = self.staged if staged is None else staged
@@ -480,15 +524,21 @@ class Plan:
             self._check_expectation(e)
 
     @staticmethod
-    def _save(dest: Path, jfile: Path, undo: list, guard: Callable[[], bool | None] | None = None) -> None:
+    def _save(dest: Path, jfile: Path, undo: list, guard: Callable[[], bool | None] | None = None, *,
+              verify: bool = False) -> None:
         if dest.is_file():
             jfile.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dest, jfile)
+            saved = sha256_or_none(jfile) if verify else None
+            if verify and saved != sha256_or_none(dest):
+                raise PlanError(f"the journal copy of {dest} does not match the original")
 
             def restore() -> None:
                 if guard is not None and guard() is False:
                     return
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                if verify and sha256_or_none(jfile) != saved:
+                    raise PlanError(f"the journal copy of {dest} was altered; it was not restored")
                 if guard is None:
                     shutil.copy2(jfile, dest)
                 else:
@@ -496,6 +546,8 @@ class Plan:
                     # Repeat the guard after preparation, at the replacement boundary.
                     fsutil.atomic_write_bytes(dest, jfile.read_bytes(),
                                               before_replace=guard, metadata_from=jfile)
+                if verify and sha256_or_none(dest) != saved:
+                    raise PlanError(f"restoring {dest} did not reproduce the original bytes")
 
             undo.append(restore)
         else:
@@ -503,6 +555,8 @@ class Plan:
                 if guard is not None and guard() is False:
                     return
                 dest.unlink(missing_ok=True)
+                if verify and (dest.exists() or dest.is_symlink()):
+                    raise PlanError(f"{dest} could not be removed during rollback")
 
             undo.append(restore_absent)
 
@@ -544,7 +598,7 @@ class Plan:
         for d in created:
             undo.append(lambda d=d: d.rmdir() if d.exists() and not any(d.iterdir()) else None)
 
-    def _do_staged(self, sw: StagedWrite, jfile: Path, undo: list) -> None:
+    def _do_staged(self, sw: StagedWrite, jfile: Path, undo: list, *, verify: bool = False) -> None:
         # The preview pinned these bytes. Launcher preparation and the game-file operations
         # ran since; refuse to write a newer file this plan never read.
         if sw.pin is not None:
@@ -558,13 +612,16 @@ class Plan:
             atomic_write_bytes(sw.backup_path, sw.backup_data)
         self._prepare_parent(sw.path.parent, undo)
         mark = len(undo)
-        self._save(sw.path, jfile, undo, guard=sw.before_undo or self._written_guard(sw, jfile))
+        self._save(sw.path, jfile, undo, guard=sw.before_undo or self._written_guard(sw, jfile), verify=verify)
         main_undo = undo.pop() if len(undo) > mark else None
 
         replaced = False
+        written_identity = None
 
         def restore() -> None:
             if replaced and main_undo is not None:
+                if verify and self._rollback_fingerprint(sw.path) != written_identity:
+                    raise StalePlanError(f"{sw.path} changed after write; rollback refused")
                 main_undo()  # a refusal keeps the fresh backup for manual recovery
             if backup is not None:
                 backup.unlink(missing_ok=True)
@@ -577,8 +634,44 @@ class Plan:
         undo.append(restore)
         atomic_write_bytes(sw.path, sw.data, before_replace=check_replacement)
         replaced = True
+        written_identity = self._rollback_fingerprint(sw.path) if verify else None
 
-    def _do(self, o: FileOp, jfile: Path, undo: list) -> None:
+    @staticmethod
+    def _rollback_fingerprint(path: Path):
+        # Check ancestor link attributes; directory identity races need verified handles.
+        chain = []
+        for p in (path, *path.parents):
+            try:
+                st = p.lstat()
+                if p != path:
+                    chain.append((str(p), bool(p.is_symlink()), getattr(st, "st_file_attributes", 0) & 0x400))
+                    continue
+                chain.append((str(p), st.st_dev, st.st_ino, st.st_mode, st.st_nlink,
+                              getattr(st, "st_file_attributes", 0)))
+            except FileNotFoundError:
+                chain.append((str(p), None) if p == path else (str(p), False, 0))
+        return chain, sha256_or_none(path) if path.is_file() else None
+
+    def _do(self, o: FileOp, jfile: Path, undo: list, *, verify: bool = False) -> None:
+        if verify and o.kind != "rmdir":
+            # Integration seam for the native verified-handle worker. This path-level
+            # check is fixture-only and does not claim to close replacement races.
+            mark = len(undo)
+            try:
+                self._do_impl(o, jfile, undo, verify=True)
+            finally:
+                expected = self._rollback_fingerprint(o.dest)
+                for index in range(max(mark, len(undo) - 1), len(undo)):
+                    restore = undo[index]
+                    def guarded(restore=restore):
+                        if self._rollback_fingerprint(o.dest) != expected:
+                            raise StalePlanError(f"{o.dest} changed after write; rollback refused")
+                        restore()
+                    undo[index] = guarded
+            return
+        self._do_impl(o, jfile, undo, verify=verify)
+
+    def _do_impl(self, o, jfile, undo, *, verify=False):
         if o.kind in ("copy", "write"):
             created = []
             p = o.dest.parent
@@ -588,14 +681,14 @@ class Plan:
             o.dest.parent.mkdir(parents=True, exist_ok=True)
             for d in created:
                 undo.append(lambda d=d: d.rmdir() if d.exists() and not any(d.iterdir()) else None)
-            self._save(o.dest, jfile, undo)
+            self._save(o.dest, jfile, undo, verify=verify)
             if o.kind == "copy":
                 shutil.copy2(o.src, o.dest)
             else:
                 o.dest.write_bytes(o.data)
         elif o.kind == "delete":
             if o.dest.is_file() or o.dest.is_symlink():
-                self._save(o.dest, jfile, undo)
+                self._save(o.dest, jfile, undo, verify=verify)
                 o.dest.unlink()
         elif o.kind == "rmdir":
             if o.dest.is_dir() and not any(o.dest.iterdir()):

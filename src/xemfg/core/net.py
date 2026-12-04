@@ -27,8 +27,9 @@ class HttpFetcher:
 
         self.retries = retries
         headers = {"User-Agent": "xemfg"}
-        token = _gh_token()
-        self._api_headers = dict(headers, Authorization=f"Bearer {token}") if token else headers
+        # Constructing a cache for a dry-run must not invoke external credential tools.
+        self._api_headers = headers
+        self._auth_loaded = False
         self.client = httpx.Client(follow_redirects=True, timeout=timeout, headers=headers)
 
     def _get(self, url: str, **kw):
@@ -39,6 +40,13 @@ class HttpFetcher:
             try:
                 headers = kw.pop("headers", {})
                 if url.startswith("https://api.github.com/"):
+                    # Only a real GitHub API request may consult `gh`; an explicit
+                    # Authorization header means the caller already supplied one.
+                    if not self._auth_loaded and "Authorization" not in headers:
+                        token = _gh_token()
+                        if token:
+                            self._api_headers = dict(self._api_headers, Authorization=f"Bearer {token}")
+                        self._auth_loaded = True
                     headers = {**self._api_headers, **headers}
                 r = self.client.get(url, headers=headers, **kw)
                 if r.status_code == 404:

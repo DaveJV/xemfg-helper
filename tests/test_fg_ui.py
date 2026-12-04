@@ -18,7 +18,7 @@ from xemfg.core.plan import Plan, TextChange
 
 import fakepe
 from fakes import FakeFetcher, TIER_FILES, make_pe
-from fakeset import default_sysfs, make_ctx, setup_sets
+from fakeset import default_gpus, default_sysfs, make_ctx, setup_sets
 
 NVIDIA = 0x10DE
 
@@ -167,7 +167,7 @@ def factory(world, fetcher):
 
         return Context(world.paths, world.locations(), ui, lambda: fetcher,
                        steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                       sysfs=default_sysfs(world), **fake_runtime(world.tmp))
+                       sysfs=default_sysfs(world), _gpus=default_gpus(world), **fake_runtime(world.tmp))
 
     return make
 

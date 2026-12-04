@@ -1,4 +1,6 @@
 """GPU detection, FSR4 DLL detection, which DLL runs, and the per-GPU filters."""
+import os
+
 import pytest
 from typer.testing import CliRunner
 
@@ -14,6 +16,11 @@ from fakeset import make_ctx, setup_sets
 
 ALL = ("fp8", "int8", "int8-rdna2", "int8-lite")
 AMD = 0x1002
+
+# These tests parse a fake sysfs tree: PCI slot directories contain ':', which Win32 reserves.
+# Everywhere else the same Gpu records are injected with World.detect_gpus() (see fakes.py).
+POSIX_SYSFS = pytest.mark.skipif(
+    os.name != "posix", reason="requires a POSIX /sys-style tree; PCI addresses contain ':'")
 
 
 # ------------------------------------------------------------------ GPU detection
@@ -31,6 +38,7 @@ AMD = 0x1002
     ((10, 3, 3), "rdna2-igpu", True, "int8-lite", "forced", "igpu-rdna2"),
     ((10, 1, 10), "rdna1", False, None, None, None),
 ])
+@POSIX_SYSFS
 def test_classify_amd(world, gc, profile, integrated, model, support, cyboman):
     world.add_gpu(1, "0000:03:00.0", AMD, 0x7480, gc)
     [g] = gpu.detect(world.sysfs)
@@ -39,6 +47,7 @@ def test_classify_amd(world, gc, profile, integrated, model, support, cyboman):
     assert g.known and g.slot == "0000:03:00.0" and g.driver == "amdgpu"
 
 
+@POSIX_SYSFS
 def test_unknown_and_non_amd_are_not_guessed(world):
     world.add_gpu(0, "0000:01:00.0", AMD, 0x1234, (11, 7, 0))  # a GC version xemfg does not know
     world.add_gpu(1, "0000:02:00.0", AMD, 0x5678, None)  # no ip_discovery (old kernel)
@@ -49,26 +58,41 @@ def test_unknown_and_non_amd_are_not_guessed(world):
     assert all(g.profile.model is None and g.profile.cyboman is None for g in gs)
 
 
-def test_several_gpus_need_a_choice(world):
+@POSIX_SYSFS
+def test_several_gpus_need_a_choice_or_auto_pick_the_discrete_one(world):
     world.add_gpu(0, "0000:05:00.0", AMD, 0x15BF, (11, 0, 1), boot_vga=True)  # 780M
     world.add_gpu(1, "0000:03:00.0", AMD, 0x7480, (11, 0, 2), boot_vga=False)  # RX 7600 dGPU
     gs = gpu.detect(world.sysfs)
     assert len(gs) == 2  # connector nodes (card0-DP-1) are skipped
     s = gpu.select(gs)
     assert s.gpu is None and s.needs_choice and "pick" in s.reason
+    s = gpu.select(gs, auto=True)
+    assert s.gpu.detected == "rdna3" and not s.needs_choice and "discrete" in s.reason
     s = gpu.select(gs, "0000:03:00.0")
     assert s.gpu.detected == "rdna3"
     s = gpu.select(gs, "0000:09:00.0")
     assert s.gpu is None and "not present" in s.reason
+    s = gpu.select(gs, "0000:09:00.0", auto=True)
+    assert s.gpu.detected == "rdna3" and s.stale and "using" in s.reason
+
+
+def test_auto_gpu_prefers_boot_primary_then_stable_slot_order():
+    from fakes import fake_gpu
+    a = fake_gpu(0, "0000:05:00.0", AMD, 0x7480, (11, 0, 2), boot_vga=False)
+    b = fake_gpu(1, "0000:03:00.0", AMD, 0x7480, (11, 0, 2), boot_vga=True)
+    s = gpu.select([a, b], auto=True)
+    assert s.gpu is b and "primary discrete" in s.reason
+    a.boot_vga = b.boot_vga = False
+    assert gpu.select([a, b], auto=True).gpu is a  # stable card order, not list order
 
 
 def test_override_with_warning(world):
     world.add_gpu(0, "0000:03:00.0", 0x10DE, 0x2684, None)
-    s = gpu.select(gpu.detect(world.sysfs), override="rdna3")
+    s = gpu.select(world.detect_gpus(), override="rdna3")
     assert s.gpu.profile.key == "rdna3" and "manual override" in s.reason
     assert "treated as" in gpu.override_warning(s.gpu)
     with pytest.raises(ValueError):
-        gpu.select(gpu.detect(world.sysfs), override="rdna9")
+        gpu.select(world.detect_gpus(), override="rdna9")
 
 
 # ------------------------------------------------------------------ DLL version detection
@@ -176,7 +200,8 @@ def test_runtime_ini_paths(tmp_path):
                            "OptiScaler.ini": b"[Libraries]\r\nOptiDllPath=auto\r\nFfxDx12SRPath=mine\r\n"})
     rt = fsr4.runtime_dll(exe, "dx12", fsr4.scan_game(exe))
     assert rt.source == "override" and rt.dll.version == "4.1.1.2740" and "FfxDx12SRPath" in rt.how
-    zpath = "Z:" + str(exe / "mine").replace("/", "\\")
+    host = (exe / "mine").as_posix()
+    zpath = "Z:" + (host[2:] if host[1:2] == ":" else host)  # Z: is the host root in the prefix mapping
     (exe / "OptiScaler.ini").write_text(f"[Libraries]\r\nOptiDllPath={zpath}\r\nFfxDx12SRPath=auto\r\n")
     rt = fsr4.runtime_dll(exe, "dx12", fsr4.scan_game(exe))
     assert rt.source == "optiscaler" and rt.dll.version == "4.1.1.2740" and "OptiDllPath" in rt.how

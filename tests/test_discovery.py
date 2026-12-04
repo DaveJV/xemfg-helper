@@ -6,7 +6,7 @@ from xemfg.core.models import Source
 from xemfg.core.ops import apply, install
 from xemfg.core.registry import Entry
 
-from fakes import FakeFetcher, TIER_FILES, make_pe
+from fakes import FakeFetcher, TIER_FILES, make_pe, symlink_or_skip
 from fakeset import make_ctx, setup_sets
 
 
@@ -135,7 +135,7 @@ def test_custom_library_discovers_multiple_games_at_five_levels(world, tmp_path)
 
 
 def test_custom_game_root_uses_existing_exe_ranking_and_choices(world, tmp_path):
-    root = tmp_path / " standalone "
+    root = tmp_path / " standalone game"
     world._files(root, {"dx11/foo.exe": b"x" * 1000, "dx12/bar.exe": b"x" * 990,
                         "tools/Utility.exe": b"x" * 4000})
     first = scan(world, roots=[str(root)]).games
@@ -158,7 +158,7 @@ def test_custom_roots_keep_launcher_and_prefix_games_and_deduplicate_aliases(wor
     custom_dir = root / "Library/Custom Game"
     world._files(custom_dir, {"bin/x64/CustomGame.exe": make_pe()})
     alias = tmp_path / "Alias"
-    alias.symlink_to(root, target_is_directory=True)
+    symlink_or_skip(alias, root, target_is_directory=True)
 
     lib = scan(world, roots=list(map(str, [custom_dir / "bin", root / "Library", root, alias, steam_dir, dc])))
     assert {g.key for g in lib.games} == {
@@ -188,8 +188,8 @@ def test_custom_discovery_skips_wine_and_auxiliaries_and_continues_on_errors(wor
     world._files(cyberpunk, {"game/wine/share/xalia/xalia.exe": make_pe(), "game/Engine/UnrealEditor.exe": make_pe(),
                              "_CommonRedist/child/vc.exe": make_pe(), "utilities/BigTool.exe": make_pe(size=5000)})
     world._files(root / "Protected", {"Invisible.exe": make_pe()})
-    (root / "Self").symlink_to(root, target_is_directory=True)
-    (root / "Copy.exe").symlink_to(exe)
+    symlink_or_skip(root / "Self", root, target_is_directory=True)
+    symlink_or_skip(root / "Copy.exe", exe)
     scandir = roots.os.scandir
 
     def inaccessible(path):

@@ -14,11 +14,12 @@ NON_GAME_EXE = re.compile(
     r"easyanticheat|eac_|beservice|battleye|start_protected_game|update|patcher|helper|"
     r"report|cefprocess|qtwebengine|webhelper|uploader|bugsplat|sentry|ue4prereq|ueprereq|"
     r"prereq|vcruntime|directx|physx|touchup|cleanup|config(urator)?|settings|benchmark_tool|"
-    r"unitycrashhandler|crashpad|errorreporter|7z|python|node|java|ace-|service|winedbg|browser|tbs_)",
+    r"unitycrashhandler|crashpad|errorreporter|7z|python|node|java|ace-|service|winedbg|browser|tbs_|"
+    r"quicksfv|quickpar|multipar|stardewmoddingapi|wraithguard[-_]toolkit|markdown-it)",
     re.I,
 )
 SKIP_DIRS = re.compile(
-    r"^(_commonredist|commonredist|redist|redistributables?|__installer|_installer|installers?|"
+    r"^(_commonredist|commonredist|redist|_redist|redistributables?|_redistributables?|__installer|_installer|installers?|"
     r"directx|dotnet|vcredist|support|easyanticheat|battleye|prereq(uisite)?s?|thirdparty|"
     r"\.xemfg|optiscaler|_backup.*|_original.*|_crack)$",
     re.I,

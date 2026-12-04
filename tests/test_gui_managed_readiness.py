@@ -1,0 +1,101 @@
+"""Managed readiness is presentation only; issues and operation state remain intact."""
+from dataclasses import replace
+import pytest
+from PySide6.QtCore import Qt
+from xemfg.gui.contracts import (GameEntry, Compatibility, OptiScalerStatus, Readiness,
+                                 Issue, REVIEW, BLOCKED, CAUTION, WARNING)
+from xemfg.gui.games_table import GamesModel, setup_tooltip_html
+from xemfg.gui.details import GameDetails
+from xemfg.gui.state import SETUP
+
+def cases():
+    base = GameEntry("managed", "Managed game", ("DirectX 12",), "Game.exe", "disposable",
+                     Compatibility("native-fg", "Supported"), OptiScalerStatus(True, "Managed"),
+                     readiness=Readiness(REVIEW, "Ready to preview"))
+    def managed(update):
+        return replace(base, optiscaler=replace(base.optiscaler, update=update))
+    current, available, unknown = managed("current"), managed("available"), managed("")
+    return (
+        (current, "Up to date"),
+        (available, "Update available"),
+        (unknown, "Update status unknown"),
+        (replace(available, readiness=Readiness(BLOCKED, "Game is running", (Issue("Game is running"),))), "Blocked"),
+        (replace(available, readiness=Readiness(CAUTION, "Review loader warning",
+                 (Issue("Review loader warning", kind=WARNING),))), "Check warnings"),
+        (replace(unknown, key="new", title="Uninstalled game", optiscaler=OptiScalerStatus(False, "Not installed")),
+         "Ready to install"),
+    )
+
+@pytest.mark.parametrize("game,label", cases())
+def test_managed_readiness_presentation(qtbot, game, label):
+    model = GamesModel()
+    model.set_games([game])
+    idx = model.index(0, SETUP)
+    assert model.data(idx) == label
+    assert model.data(idx, Qt.AccessibleTextRole) == label
+    assert bool(setup_tooltip_html(game)) == bool(label)
+    detail = GameDetails()
+    qtbot.addWidget(detail)
+    detail.show_game(game)
+    assert detail.status_box.isHidden() == (not label)
+    assert game.setup.state == game.readiness.state
+    assert game.setup.issues == game.readiness.issues
+    if not label:
+        detail.show_game(game, failure="Last operation failed")
+        assert not detail.status_box.isHidden()
+        assert "Last operation failed" in detail.status_body.text()
+
+
+@pytest.mark.parametrize("statuses,unverified,expected", [
+    (("current",), (), "current"),
+    (("current", "pinned"), (), "current"),
+    (("update", "current"), (), "available"),
+    (("current",), ("nightly",), "unknown"),
+    (("info",), (), "unknown"),
+    ((), (), "unknown"),
+])
+def test_managed_update_state_uses_local_component_rows(monkeypatch, statuses, unverified, expected):
+    from types import SimpleNamespace
+
+    import xemfg.core.ops.components as components
+    from xemfg.gui import production
+
+    class Row:
+        def __init__(self, status):
+            self.status = status
+            self.installed = "v1"
+            self.newest = "v2" if status == "update" else "v1"
+
+    monkeypatch.setattr(components, "rows",
+                        lambda ctx, state: (tuple(Row(s) for s in statuses), list(unverified)))
+    state = SimpleNamespace(components={"nightly": {"version": "n1"}})
+    assert production._update_state(object(), state) == expected
+    assert production._update_state(object(), SimpleNamespace(components={})) == "unknown"
+
+
+def test_managed_update_state_is_unknown_for_an_unestablished_version(monkeypatch):
+    from types import SimpleNamespace
+
+    import xemfg.core.ops.components as components
+    from xemfg.gui import production
+
+    class Row:
+        status, installed, newest = "update", "?", "v2"
+
+    monkeypatch.setattr(components, "rows", lambda ctx, state: ((Row(),), []))
+    assert production._update_state(
+        object(), SimpleNamespace(components={"nightly": {"version": "?"}})) == "unknown"
+
+
+def test_uninstalled_ready_game_reads_ready_to_install_everywhere_visible(qtbot):
+    from xemfg.gui.assessment import details_text
+    game = cases()[-1][0]
+    model = GamesModel()
+    model.set_games([game])
+    assert model.data(model.index(0, SETUP)) == "Ready to install"
+    detail = GameDetails()
+    qtbot.addWidget(detail)
+    detail.show_game(game)
+    assert detail.status_title.text().startswith("Ready to install:")
+    assert "Setup: Ready to install" in details_text(game)
+    assert game.setup.state == REVIEW  # the assessment itself is unchanged

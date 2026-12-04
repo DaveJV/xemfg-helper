@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Protocol
 
 from . import compat as compat_mod
 from . import manifest as manifest_mod
@@ -18,6 +18,8 @@ from .discovery import library as library_mod
 from .discovery import match
 from .discovery.roots import game_from_path
 from .discovery.steam import steam_running
+from .host import (GameWritesBlocked, Host, HostUnsupported, LinuxHost, WriteBlock, current_host,
+                   ensure_native_game_writes)
 from .launchers.faugus_writer import faugus_running
 from .models import CompatReport, Game
 from .net import Fetcher
@@ -92,21 +94,61 @@ class Context:
     _registry_snapshot: FileSnapshot | None = None
     _fetcher: Fetcher | None = None
     _compat: dict[str, CompatReport] = field(default_factory=dict)
-    sysfs: Path = Path("/sys")
+    # Linux test hook: a fake /sys. Passing it (without `host`) selects a LinuxHost reading it.
+    sysfs: Path | None = None
     _gpus: list | None = None
     processes: object | None = None  # launchers.control.ProcessTable (tests replace it)
     commands: object | None = None  # launchers.control.CommandRunner
     clock: object | None = None  # launchers.control.Clock
+    # The OS adapter. None: a LinuxHost on `sysfs` when that hook is given, else the process's host.
+    host: Host | None = None
 
     def __post_init__(self):
+        if self.host is None:
+            if self.sysfs is not None:
+                self.host = LinuxHost(sysfs=self.sysfs, processes=self.processes)
+            else:
+                self.host = current_host(processes=self.processes)
         if self.config is None:
             self.config = Config.load(self.paths.config_file)
 
     @classmethod
-    def default(cls, ui: UI) -> "Context":
+    def default(cls, ui: UI, host: Host | None = None) -> "Context":
         from .net import HttpFetcher
 
-        return cls(Paths.default(), LauncherLocations.default(), ui, HttpFetcher)
+        host = host or current_host()
+        return cls(host.paths(), host.launcher_locations(), ui, HttpFetcher, host=host)
+
+    # ---------------------------------------------------------------- host gates
+    def game_write_blocks(self, targets: Iterable[Path]) -> list[WriteBlock]:
+        """What stops these writes on this host (empty: nothing does). Never writes anything."""
+        return list(self.host.write_preflight([Path(t) for t in targets]))
+
+    def require_game_writes(self, targets: Iterable[Path]) -> None:
+        """Raise `GameWritesBlocked` unless this host allows writing every target."""
+        targets = [Path(t) for t in targets]
+        if not targets:
+            raise ValueError("require_game_writes needs the paths that would be written")
+        blocks = self.game_write_blocks(targets)
+        if blocks:
+            raise GameWritesBlocked(blocks)
+
+    def bind_native_gate(self, plan, game: Game | None, kind: str, *, profile_only: bool = False):
+        """Bind the shared native Windows preflight to a finished plan (no-op on Linux).
+
+        Call it after the plan's last op, staged write and `after_targets` were added: the gate
+        fingerprints them. Natively on Windows `Plan.execute` refuses a plan without a gate.
+        `profile_only` plans may touch xemfg's own cache/data/config folders only.
+        """
+        from .host import native_mutation_host
+
+        plan.subject = game
+        if not native_mutation_host(self.host):
+            return plan
+        from .windows.deploy import NativePlanGate, ProfileOnlyGate
+
+        plan.native_gate = ProfileOnlyGate(self, plan) if profile_only else NativePlanGate(self, game, plan, kind)
+        return plan
 
     # ---------------------------------------------------------------- lazy pieces
     @property
@@ -135,7 +177,7 @@ class Context:
             self._registry_snapshot = snapshot
         return self._registry
 
-    def registry_snapshot_for(self, registry: Registry | None = None) -> FileSnapshot:
+    def registry_snapshot_for(self, registry: Registry | None = None, *, read_only: bool = False) -> FileSnapshot:
         """The exact bytes `registry` corresponds to, or refuse a stale in-memory registry.
 
         A cached registry may predate an external edit. Use the original load snapshot only
@@ -145,6 +187,12 @@ class Context:
         from .migrate import upgrade_registry
         from .plan import StalePlanError
 
+        # Every install, update, repair, uninstall and launch-option change pins the registry
+        # here while its plan is built, before any file is touched: refuse on a blocked host or
+        # natively on Windows, whatever host a caller injected.
+        if not read_only:
+            self.require_game_writes([self.paths.registry_file])
+            ensure_native_game_writes(self.paths.registry_file)
         reg = self.registry if registry is None else registry
         path = Path(self.paths.registry_file)
         snapshot = self._registry_snapshot
@@ -164,6 +212,8 @@ class Context:
 
     def publish_registry(self, registry: Registry, data: bytes) -> None:
         """Publish the registry only after its exact bytes were persisted."""
+        self.require_game_writes([self.paths.registry_file])
+        ensure_native_game_writes(self.paths.registry_file)
         self._registry = registry
         self._registry_snapshot = FileSnapshot.from_content(self.paths.registry_file, data)
 
@@ -179,17 +229,15 @@ class Context:
             installed = None
             if self.config.roots:
                 installed = {e.key: e.exe for e in self.registry.active() if e.key.startswith("root:")}
-            self._library = library_mod.discover_all(self.locations, self.config, installed_exes=installed)
+            self._library = library_mod.discover_all(self.locations, self.config, installed_exes=installed, host=self.host)
             self._compat.clear()
             if snapshot:
                 library_mod.diff_snapshot(self._library, self.paths.library_snapshot)
         return self._library
 
     def gpus(self) -> list:
-        from .gpu import detect
-
         if self._gpus is None:
-            self._gpus = detect(self.sysfs)
+            self._gpus = self.host.detect_gpus()
         return self._gpus
 
     def gpu_selection(self, chosen_slot: str = ""):
@@ -199,7 +247,8 @@ class Context:
         """
         from .gpu import select
 
-        return select(self.gpus(), chosen_slot or self.config.gpu, self.config.gpu_override)
+        return select(self.gpus(), chosen_slot or self.config.gpu, self.config.gpu_override,
+                      auto=self.host.name == "windows")
 
     def compat(self, game: Game) -> CompatReport:
         if game.key not in self._compat:
@@ -225,10 +274,16 @@ class Context:
     def steam_running(self) -> bool:
         if self.steam_running_fn:
             return self.steam_running_fn()
+        if not self.host.writes_launch_options:  # only launch-option writes need Steam closed
+            raise HostUnsupported(f"checking whether Steam runs is not available on {self.host.name} yet")
         return steam_running(self.library().steam)
 
     def faugus_running(self) -> bool:
-        return self.faugus_running_fn() if self.faugus_running_fn else faugus_running()
+        if self.faugus_running_fn:
+            return self.faugus_running_fn()
+        if not self.host.writes_launch_options:
+            raise HostUnsupported(f"Faugus Launcher is not supported on {self.host.name}")
+        return faugus_running()
 
     def save_config(self) -> None:
         self.config.save(self.paths.config_file)

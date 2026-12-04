@@ -12,7 +12,7 @@ from xemfg.core.state import GameState
 from xemfg.tui.app import PickScreen, PlanScreen, XemfgApp
 
 from fakes import TIER_FILES
-from fakeset import default_sysfs, make_ctx, setup_sets
+from fakeset import default_gpus, default_sysfs, make_ctx, setup_sets
 
 AMD = 0x1002
 NVIDIA = 0x10DE
@@ -29,7 +29,7 @@ def factory(world, fetcher, **config):
 
         ctx = Context(world.paths, world.locations(), ui, lambda: fetcher,
                       steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                      sysfs=default_sysfs(world), **fake_runtime(world.tmp))
+                      sysfs=default_sysfs(world), _gpus=default_gpus(world), **fake_runtime(world.tmp))
         for key, value in config.items():
             setattr(ctx.config, key, value)
         return ctx
@@ -80,10 +80,15 @@ def pick_index(options, needle):
     return next(i for i, option in enumerate(options) if needle in option)
 
 
+def plan_mounted(screen) -> bool:
+    """A PlanScreen is the current screen before its buttons exist; wait for compose()."""
+    return len(screen.query("#cancel")) > 0 and (not screen.apply_label or len(screen.query("#ok")) > 0)
+
+
 async def wait_for_screen(app, pilot, kind, tries=300):
     for _ in range(tries):
         await pilot.pause(0.02)
-        if isinstance(app.screen, kind):
+        if isinstance(app.screen, kind) and (kind is not PlanScreen or plan_mounted(app.screen)):
             return app.screen
     raise AssertionError(f"no {kind.__name__}; log: " + " || ".join(l.text for l in app.query_one("#log").lines[-8:]))
 
@@ -93,7 +98,7 @@ async def wait_for_plan_without_picker(app, pilot, tries=300):
         await pilot.pause(0.02)
         if isinstance(app.screen, PickScreen):
             raise AssertionError(f"unexpected picker: {app.screen.prompt}")
-        if isinstance(app.screen, PlanScreen):
+        if isinstance(app.screen, PlanScreen) and plan_mounted(app.screen):
             return app.screen
     raise AssertionError("no PlanScreen; log: " + " || ".join(l.text for l in app.query_one("#log").lines[-8:]))
 
@@ -108,6 +113,10 @@ async def settle(app, pilot):
 
 
 async def installed_action_visible(app, pilot) -> bool:
+    for _ in range(200):  # dismiss() removes the modal a cycle after the click
+        if not isinstance(app.screen, (PickScreen, PlanScreen)):
+            break
+        await pilot.pause(0.02)
     await pilot.click("#--content-tab-installed")
     await settle(app, pilot)
     return app.query_one("#fsr4-swap").display
@@ -129,7 +138,8 @@ async def test_supported_amd_keeps_the_picker_and_installed_action(world, tmp_pa
         await pilot.press("enter")
         plan = await wait_for_screen(app, pilot, PlanScreen)
         assert "official 4.1.2.9000" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert await installed_action_visible(app, pilot)
     state = GameState.load(root)
@@ -153,7 +163,8 @@ async def test_non_amd_install_skips_the_picker_and_hides_the_action(world, tmp_
         plan = await wait_for_plan_without_picker(app, pilot)
         assert f"{label} " in str(plan.text)
         assert "bundled OptiScaler nightly" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert not await installed_action_visible(app, pilot)
     state = GameState.load(root)
@@ -173,7 +184,8 @@ async def test_a_profile_override_does_not_expose_the_picker_on_a_non_amd_card(w
         await pilot.click("#install-selected")
         plan = await wait_for_plan_without_picker(app, pilot)  # the physical card is still NVIDIA
         assert "official 4.1.2.9000" in str(plan.text)  # the explicit override still picks its DLL
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert not await installed_action_visible(app, pilot)
     state = GameState.load(root)
@@ -205,7 +217,8 @@ async def test_hybrid_uses_the_selected_render_adapter(world, tmp_path, slot, pi
         text = str(plan.text)
         assert ("official 4.1.2.9000" in text) is picker
         assert ("bundled OptiScaler nightly" in text) is not picker
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert await installed_action_visible(app, pilot) is picker
     state = GameState.load(root)
@@ -244,7 +257,8 @@ async def test_first_mixed_install_cancel_persists_nothing_then_amd_choice_refre
         assert fsr_pick.prompt.startswith("FSR4 DLL for Game")  # not a second GPU question
         await pilot.press("enter")
         await wait_for_screen(app, pilot, PlanScreen)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert await installed_action_visible(app, pilot)
     assert Config.load(world.paths.config_file).gpu == SLOT_IGPU
@@ -288,7 +302,8 @@ async def test_first_mixed_install_nvidia_choice_is_saved_and_keeps_the_action_h
         await pilot.press("enter")  # the NVIDIA card (card0)
         plan = await wait_for_plan_without_picker(app, pilot)
         assert "nightly" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert not await installed_action_visible(app, pilot)
     assert Config.load(world.paths.config_file).gpu == SLOT_DGPU
@@ -330,7 +345,8 @@ async def test_unknown_or_unsupported_amd_does_not_assume_a_picker(world, tmp_pa
         await pilot.click("#install-selected")
         plan = await wait_for_plan_without_picker(app, pilot)
         assert "nightly" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert not await installed_action_visible(app, pilot)
     state = GameState.load(root)
@@ -356,7 +372,8 @@ async def test_supported_amd_without_a_fitting_dll_skips_the_picker(world, tmp_p
         await pilot.click("#install-selected")
         plan = await wait_for_plan_without_picker(app, pilot)  # no pointless FSR4 modal
         assert "bundled OptiScaler nightly" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert not await installed_action_visible(app, pilot)
     state = GameState.load(root)
@@ -376,7 +393,8 @@ async def test_stale_gpu_selection_is_not_replaced_and_hides_the_action(world, t
         await pilot.click("#install-selected")
         plan = await wait_for_plan_without_picker(app, pilot)  # stale is not ambiguous: no picker
         assert "nightly" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert not await installed_action_visible(app, pilot)
     assert app.ctx.config.gpu == "0000:09:00.0"
@@ -414,7 +432,8 @@ async def test_non_amd_install_keeps_a_user_supplied_dll_without_the_picker(worl
         await pilot.click("#install-selected")
         plan = await wait_for_plan_without_picker(app, pilot)
         assert "keeping the DLL already in OptiScaler's FSR4 slot" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
         assert not await installed_action_visible(app, pilot)
     assert (root / UPSCALER).read_bytes() == mine
@@ -484,7 +503,8 @@ async def test_recorded_missing_archive_hides_the_action_and_fresh_install_uses_
         await pilot.press("enter")
         plan = await wait_for_screen(app, pilot, PlanScreen)
         assert "cyboman exact" in str(plan.text)
-        await pilot.click("#ok")
+        app.screen.query_one("#ok").press()
+        await pilot.pause()
         await settle(app, pilot)
     state = GameState.load(fresh_root)
     assert state.components["fsr4"]["kind"] == "cyboman"

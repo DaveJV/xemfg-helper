@@ -102,10 +102,10 @@ def is_tool(appid: str, name: str) -> bool:
     return appid in TOOL_APPIDS or name.lower().startswith(TOOL_NAME_PREFIXES)
 
 
-def discover(steam: SteamInstall, exe_overrides: dict[str, str] | None = None) -> list[Game]:
+def discover(steam: SteamInstall, exe_overrides: dict[str, str] | None = None, *, native: bool = False) -> list[Game]:
     exe_overrides = exe_overrides or {}
-    tools = compat_tools(steam)
-    opts = launch_options(steam)
+    tools = {} if native else compat_tools(steam)
+    opts = {} if native else launch_options(steam)
     games: list[Game] = []
     for lib in steam.libraries:
         sa = lib / "steamapps"
@@ -125,7 +125,7 @@ def discover(steam: SteamInstall, exe_overrides: dict[str, str] | None = None) -
                 prefix = steam.root / "steamapps/compatdata" / appid
             g = Game(
                 key=key, title=name, source=Source.STEAM, install_dir=install, appid=appid,
-                prefix=prefix if prefix.is_dir() else None,
+                prefix=prefix if not native and prefix.is_dir() else None,
                 runner=tools.get(appid) or tools.get("0") or None,
                 launch_options=opts.get(appid, ""), library=lib,
             )

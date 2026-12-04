@@ -37,6 +37,8 @@ class Request:
     proxy: str | None = None
     fsr4: str | None = None
     dmfg_target: int | None = None
+    dmfg_auto: bool = False
+    gpu_spoof: bool | None = None
     set_id: str | None = None
     allow_anticheat: bool = False
     force_tier: bool = False  # explicit --input on a DLSS-FG-only/unknown game
@@ -111,9 +113,33 @@ def resolve_options(ctx: Context, game: Game, req: Request, state: GameState | N
             p = None
         if p is not None:
             profile_key = p.key
+    if req.gpu_spoof is not None:
+        selected = ctx.gpu_selection(req.gpu_choice.slot).gpu
+        if selected is None or not selected.amd:
+            raise OpError("GPU spoofing is available only for a selected AMD GPU")
+    spoof = req.gpu_spoof if req.gpu_spoof is not None else (rec.gpu_spoof if rec else None)
+    if rec is None and spoof is None and not (require_exe(game) / INI).exists():
+        selected = ctx.gpu_selection(req.gpu_choice.slot).gpu
+        if selected is not None and selected.amd:
+            spoof = False
+    auto = req.dmfg_auto or (rec is None and req.dmfg_target is None and getattr(cfg, "dmfg_mode", "manual") == "auto")
+    inherited_target = None
+    if rec is None and req.dmfg_target is None and not req.dmfg_auto:
+        from .adopt import live_target
+        try:
+            live_ini = ini_mod.Ini(ini_mod.read_text(require_exe(game) / INI))
+            inherited_target = live_target(live_ini.get("XeFG", "FramerateTargetDMFG"))
+        except (OSError, ValueError):
+            pass
+        if inherited_target is not None:
+            auto = False
+    from ..display import resolve
+    target = resolve(cfg)[0] if auto else (
+        req.dmfg_target if req.dmfg_target is not None else rec.dmfg_target if rec else inherited_target if inherited_target is not None else cfg.dmfg_target)
     return Options(
         proxy=proxy, fg_input="", fsr4=str(choice), gpu_family=family,
-        dmfg_target=req.dmfg_target if req.dmfg_target is not None else (rec.dmfg_target if rec else cfg.dmfg_target),
+        dmfg_target=target, dmfg_mode="auto" if auto else (rec.dmfg_mode if rec and req.dmfg_target is None else "manual"),
+        gpu_spoof=spoof,
         allow_anticheat=req.allow_anticheat or (rec.allow_anticheat if rec else False),
         gpu_profile=profile_key, fsr4_fallback=fallback,
     )
@@ -555,6 +581,11 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False, *,
         prior = state.files.get(pl.rel) if state else None
         src_sha = pl.sha256 or (sha256_file(pl.src) if pl.src and pl.src.exists() else None)
         cur_sha = sha256_or_none(dest)
+        if prior is not None and prior.action != "kept" and changed_by_someone_else(dest, prior):
+            # A managed file whose bytes are no longer the recorded install was changed by another
+            # mod, the user or a game update. Replacing it would destroy those bytes without a
+            # backup, so refuse even when the new source happens to match them.
+            raise ConflictError(_foreign_change_message(game, req.mode, pl.rel))
         if src_sha and cur_sha == src_sha:
             files[pl.rel] = _record(prior, "kept" if prior is None else prior.action, src_sha, pl.component,
                                     original=cur_sha if prior is None else None)
@@ -612,7 +643,10 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False, *,
     plan.stage_state(new_state, exe_dir)
     # Mutate a copy so a failed execution cannot leave ctx.registry claiming the install.
     base_registry = ctx.registry
-    base_snapshot = ctx.registry_snapshot_for(base_registry)
+    # Building a plan only captures the registry bytes. The registry write is staged and
+    # checked by the plan's own gate on execution, so this must stay read-only even for a
+    # real install (a preview or cancellation writes nothing).
+    base_snapshot = ctx.registry_snapshot_for(base_registry, read_only=True)
     registry = _register(ctx, game, new_state, registry=copy.deepcopy(base_registry))
     staged_registry = plan.stage_registry(registry, snapshot=base_snapshot)
     published = {"registry": registry}
@@ -649,6 +683,7 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False, *,
                 ctx.ui.warn(f"could not save the GPU choice: {e}")
 
     staged_registry.publish = publish
+    ctx.bind_native_gate(plan, game, req.mode)
     return Prepared(game, plan, opts, set_id, versions=versions, unverified=unverified)
 
 
@@ -888,6 +923,15 @@ def changed_by_someone_else(dest: Path, mf: ManagedFile) -> bool:
     return cur is not None and bool(mf.sha256) and cur != mf.sha256
 
 
+def _foreign_change_message(game: Game, mode: str, rel: str) -> str:
+    """Actionable refusal for a managed file that another program changed."""
+    q = _q_game(game)
+    return (f"{game.title}: {rel} changed since xemfg installed it (another mod, the user or a game "
+            f"update wrote it). xemfg will not overwrite those bytes without a backup. Move or rename "
+            f"that file and run `xemfg {mode} {q}` again, or restore the recorded file first. "
+            "The install record and existing backups were left unchanged.")
+
+
 def _revert_file(plan: Plan, exe_dir: Path, rel: str, mf: ManagedFile) -> None:
     dest = exe_dir / rel
     if changed_by_someone_else(dest, mf):
@@ -947,6 +991,8 @@ def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, bac
             owned.setdefault("FrameGen", {})["FGInput"] = opts.fg_input
         else:
             owned.get("FrameGen", {}).pop("FGInput", None)
+    if state and "Dxgi" in state.ini.keys.get("Spoofing", {}):
+        owned.setdefault("Spoofing", {})["Dxgi"] = state.ini.keys["Spoofing"]["Dxgi"]
     ist.keys = owned
     new_state.ini = ist
 
@@ -974,7 +1020,7 @@ def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, bac
                 if (sec.lower(), key.lower()) in ini_mod.USER_PREFERENCES:
                     if not fresh or before.get(sec, key) is not None:
                         del kv[key]
-    if req.dmfg_target is not None:
+    if req.dmfg_target is not None or req.dmfg_auto:
         wanted.setdefault("XeFG", {})["FramerateTargetDMFG"] = str(opts.dmfg_target)
     if swap_only is not None:  # the watermark default, once, only over 'auto'
         wm = backend.fresh_install_ini_defaults(opts).get("FSR", {}).get("Fsr4EnableWatermark")
@@ -984,6 +1030,10 @@ def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, bac
     if (fresh and not (exists and existing_setup)) or req.reset_ini:
         # applied once, only over 'auto'/missing values; not owned, so repair never resets them
         for sec, kv in backend.fresh_install_ini_defaults(opts).items():
+            if sec == "XeFG" and exists and not req.reset_ini:
+                # New-install MFG defaults only belong to an INI this install writes from the
+                # template; an INI already on disk is preserved and stays restorable on uninstall.
+                continue
             for k, v in kv.items():
                 cur = before.get(sec, k)
                 if cur is None or cur.strip().lower() == "auto":
@@ -1040,8 +1090,30 @@ def _plan_ini(plan, exe_dir, state, new_state, backend, opts, req, template, bac
                     if (sec.casefold(), key.casefold()) in prior_scoped - active_scoped:
                         del kv[key]
 
+    if req.gpu_spoof is None and state is not None:
+        wanted.get("Spoofing", {}).pop("Dxgi", None)
+    if req.gpu_spoof is not None:
+        # Explicit owner choice uses the existing tracked INI restore path.
+        # Transfer any earlier scoped Dxgi ownership without losing its original.
+        original = before.get("Spoofing", "Dxgi")
+        for record in records:
+            if (record.section.casefold(), record.key.casefold()) == ("spoofing", "dxgi"):
+                original = record.original
+        ist.spoof_ownership = [asdict(r) for r in records
+                              if (r.section.casefold(), r.key.casefold()) != ("spoofing", "dxgi")]
+        ist.original.setdefault("Spoofing", {}).setdefault("Dxgi", original)
+        value = "true" if req.gpu_spoof else "false"
+        ist.keys.setdefault("Spoofing", {})["Dxgi"] = value
+        wanted.setdefault("Spoofing", {})["Dxgi"] = value
     new_text, changes = ini_mod.plan_edit(base_text, wanted)
     old_disk = ini_mod.read_text(path) if exists else ""
+    # Never acquire ownership of user edits during repair/update, or legacy/adopted content.
+    if ist.created:
+        import hashlib
+        owned = not exists or (ist.generated_sha256 is not None and
+                               sha256_or_none(path) == ist.generated_sha256)
+        ist.generated_sha256 = (hashlib.sha256(new_text.encode("utf-8", errors="surrogateescape")).hexdigest()
+                                if owned else None)
     if new_text != old_disk:
         plan.write(path, new_text.encode("utf-8", errors="surrogateescape"), note="ini")
         if exists:
@@ -1063,6 +1135,13 @@ def current_launch_text(ctx: Context, game: Game, launch=None) -> str | None:
 
 def _plan_launch(ctx: Context, plan: Plan, game: Game, state, new_state: GameState, opts: Options,
                  backend, *, launch_pin: LaunchState | None = None) -> None:
+    if not getattr(ctx.host, "writes_launch_options", True):
+        # Native Windows: the game loads the proxy from its own folder. No WINEDLLOVERRIDES or
+        # Proton variables, no launcher config edit and no launcher close/reopen. A recorded
+        # launch state from another host is kept verbatim; the native gate refuses that install.
+        new_state.launch = copy.deepcopy(state.launch) if state else LaunchState()
+        plan.notes.append("no launch options are needed on Windows; none are written")
+        return
     dll = dll_override_name(opts.proxy)
     env = backend.launch_env(opts)
     old = state.launch if state else (launch_pin or LaunchState())

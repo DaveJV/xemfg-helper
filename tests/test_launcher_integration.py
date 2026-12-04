@@ -14,7 +14,7 @@ from xemfg.core.state import GameState
 from xemfg.tui.app import PlanScreen, XemfgApp
 
 from fakes import FakeClock, FakeCommands, FakeProcessTable, TIER_FILES
-from fakeset import default_sysfs, make_ctx, setup_sets
+from fakeset import default_gpus, default_sysfs, make_ctx, setup_sets
 
 runner = CliRunner()
 
@@ -23,8 +23,8 @@ def cli_context(monkeypatch, world, fetcher, procs, commands):
     def default(ui):
         return Context(world.paths, world.locations(), ui, lambda: fetcher,
                        steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                       sysfs=default_sysfs(world), processes=procs, commands=commands,
-                       clock=FakeClock())
+                       sysfs=default_sysfs(world), _gpus=default_gpus(world), processes=procs,
+                       commands=commands, clock=FakeClock())
 
     monkeypatch.setattr(Context, "default", staticmethod(default))
 
@@ -33,8 +33,8 @@ def launcher_context(world, fetcher, procs, commands):
     def make(ui):
         return Context(world.paths, world.locations(), ui, lambda: fetcher,
                        steam_running_fn=lambda: False, faugus_running_fn=lambda: False,
-                       sysfs=default_sysfs(world), processes=procs, commands=commands,
-                       clock=FakeClock())
+                       sysfs=default_sysfs(world), _gpus=default_gpus(world), processes=procs,
+                       commands=commands, clock=FakeClock())
 
     return make
 
@@ -96,7 +96,7 @@ def test_cli_yes_is_not_consent_to_close_a_launcher(monkeypatch, world, tmp_path
     result = runner.invoke(cli.app, ["install", "g", "--yes"])
 
     assert result.exit_code == 1
-    assert "Close the launcher yourself" in result.output
+    assert "Close the launcher yourself" in " ".join(result.output.split())
     assert commands.calls == [] and commands.spawns == []
     assert world.faugus_entry("g")["launch_arguments"] == ""
     assert GameState.load(tmp_path / "G") is None
@@ -288,7 +288,8 @@ async def settle(app, pilot):
 async def wait_for_plan(app, pilot, needle, tries=400):
     for _ in range(tries):
         await pilot.pause(0.02)
-        if isinstance(app.screen, PlanScreen) and needle in app.screen.title_text:
+        if (isinstance(app.screen, PlanScreen) and needle in app.screen.title_text
+                and app.screen.is_mounted and app.screen.query("#ok")):
             return app.screen
     raise AssertionError(f"no PlanScreen containing {needle!r}")
 
