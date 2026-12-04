@@ -110,7 +110,9 @@ def _gh_token() -> str | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=5)
+        out = subprocess.run(["gh", "auth", "token"], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return out.stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None

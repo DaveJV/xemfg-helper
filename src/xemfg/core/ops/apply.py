@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from typing import Callable
 
 from .. import fginput, fgpreference, ini as ini_mod, iniownership, spoofproposal
 from .. import launchopts as lo
@@ -67,17 +68,44 @@ def _timestamp() -> str:
     return now().replace(":", "").replace("-", "")
 
 
+def _preferred_proxy(ctx: Context, game: Game, req: Request, rec: Options | None) -> str:
+    if req.proxy:
+        return req.proxy
+    if rec:
+        return rec.proxy
+    if (report := ctx.compat(game)).optiscaler_proxy and report.optiscaler_proxy.endswith(".dll"):
+        return report.optiscaler_proxy  # reuse the name an existing OptiScaler already has
+    return ctx.config.default_proxy
+
+
+def _loader_in_place(exe_dir: Path, name: str, xset) -> bool:
+    """The target OptiScaler build already sits under this name, so no loader is copied."""
+    want = xset.optiscaler.sha256
+    return bool(want) and sha256_or_none(exe_dir / name) == want
+
+
+def loader_candidates(ctx: Context, game: Game) -> list[str]:
+    """Loader names a default install would copy beside the exe. Reads only; downloads nothing.
+
+    Empty when no loader would be copied (or no name is free). Several names mean the preferred one
+    belongs to another mod and the install asks which free one to use.
+    """
+    exe_dir = require_exe(game)
+    req = Request()
+    state = ctx.state(exe_dir)
+    name = _preferred_proxy(ctx, game, req, Options.from_dict(state.options) if state else None)
+    if _loader_in_place(exe_dir, name, ctx.manifest.compose(target_versions(ctx, state, req))):
+        return []
+    osh = ctx.manifest.optiscaler_hashes()
+    if proxy_owner(exe_dir, name, osh) in (None, "optiscaler"):
+        return [name]
+    return free_proxies(exe_dir, osh, skip=name) if state is None else []
+
+
 def resolve_options(ctx: Context, game: Game, req: Request, state: GameState | None) -> Options:
     rec = Options.from_dict(state.options) if state else None
     cfg = ctx.config
-    if req.proxy:
-        proxy = req.proxy
-    elif rec:
-        proxy = rec.proxy
-    elif (report := ctx.compat(game)).optiscaler_proxy and report.optiscaler_proxy.endswith(".dll"):
-        proxy = report.optiscaler_proxy  # reuse the name an existing OptiScaler already has
-    else:
-        proxy = cfg.default_proxy
+    proxy = _preferred_proxy(ctx, game, req, rec)
     try:
         choice = fsr4choice.parse(req.fsr4 or (rec.fsr4 if rec else cfg.fsr4))
     except fsr4choice.ChoiceError as e:
@@ -490,7 +518,9 @@ def preflight_clean_repair(ctx: Context, game: Game, req: Request) -> Request:
 
 
 def build(ctx: Context, game: Game, req: Request, dry_run: bool = False, *,
-          launch_pin: LaunchState | None = None) -> Prepared:
+          launch_pin: LaunchState | None = None,
+          check_loader: Callable[[str], None] | None = None) -> Prepared:
+    """`check_loader` may refuse the resolved loader name by raising, before anything is downloaded."""
     exe_dir = require_exe(game)
     inputs = prepare_inputs(ctx, game, req)
     state, backend, report = inputs.state, inputs.backend, inputs.report
@@ -505,6 +535,8 @@ def build(ctx: Context, game: Game, req: Request, dry_run: bool = False, *,
     if report.optiscaler_proxy and report.optiscaler_proxy not in (opts.proxy, managed_proxy):
         raise ConflictError(f"OptiScaler is already installed as {report.optiscaler_proxy}; "
                             f"use --proxy {report.optiscaler_proxy} so there is only one copy")
+    if check_loader is not None and not _loader_in_place(exe_dir, opts.proxy, xset):
+        check_loader(opts.proxy)
 
     plan = Plan(f"{req.mode} {xset.id} -> {game.title}", base=exe_dir)
     plan.warnings += inputs.warnings

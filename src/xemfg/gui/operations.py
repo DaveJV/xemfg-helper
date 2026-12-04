@@ -23,12 +23,13 @@ def write_available(ctx):
 
 
 def execute(ctx, ui, checkpoint, request, *, restore=False, adopt=False):
+    from ..core.host import GameWritesBlocked
     from ..core.ops import apply
     from ..core.ops.uninstall import build_uninstall
     from ..core.ops.run import execute_plans
     from .bridge import WritesBlocked
     from .production import (frame_generation_options, default_target, input_options,
-                             probe_gpu, fsr4_options)
+                             probe_gpu, fsr4_options, game_fsr4_options)
     from .reviews import game_review
 
     if not write_available(ctx):
@@ -80,6 +81,7 @@ def execute(ctx, ui, checkpoint, request, *, restore=False, adopt=False):
         selection = getattr(request, "selection", None)
         gpu, _ = probe_gpu(ctx)
         fsr4, _ = fsr4_options(ctx, gpu)
+        fsr4 = game_fsr4_options(ctx, game, fsr4)
         target_options = frame_generation_options(default_target(ctx))
         from ..core.ops.adopt import live_target
         if selection is not None and selection.frame_generation.startswith("dmfg:"):
@@ -106,7 +108,10 @@ def execute(ctx, ui, checkpoint, request, *, restore=False, adopt=False):
                             gpu_choice=GpuChoice(ctx.config.gpu))
         ui.progress("Preparing verified files and plan", 0, 2)
         if isinstance(dep, WindowsProductionAdapter):
-            plan, review = dep.prepare(game, req, preview=False)
+            try:
+                plan, review = dep.prepare(game, req, preview=False)
+            except GameWritesBlocked as exc:
+                raise WritesBlocked(str(exc)) from None
             if review.blockers:
                 raise WritesBlocked("; ".join(review.blockers))
         else:

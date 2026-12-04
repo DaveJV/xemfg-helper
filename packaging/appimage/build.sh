@@ -230,7 +230,9 @@ mkdir -p "$SCRATCH/wheels"
 WHEEL=$(find "$SCRATCH/wheels" -maxdepth 1 -type f -name '*.whl' -print -quit)
 [ -n "$WHEEL" ] || fail "hatchling did not produce a wheel"
 WHEEL_SHA=$(sha256sum "$WHEEL" | awk '{print $1}')
-"$BOOTSTRAP_PY" -I -B - "$WHEEL" "$VERSION" <<'PY'
+# The dist-info folder uses the normalized spelling (0.4.0b1); METADATA keeps the stated one.
+WHEEL_VERSION=$("$SCRATCH/buildenv/bin/python" -I -B -c 'import sys; from packaging.version import Version; print(Version(sys.argv[1]))' "$VERSION")
+"$BOOTSTRAP_PY" -I -B - "$WHEEL" "$WHEEL_VERSION" <<'PY'
 import sys
 import zipfile
 

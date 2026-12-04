@@ -91,15 +91,22 @@ def extract(archive: Path, dest: Path) -> None:
             raise ExtractError(
                 f"could not extract {archive.name}: no archive extractor found "
                 "(Windows tar.exe or 7-Zip; bsdtar or 7z on Linux)")
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         for label, cmd in commands:
-            r = subprocess.run(cmd, capture_output=True, text=True)
+            try:
+                r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, errors="replace", creationflags=flags)
+            except OSError as exc:
+                errors.append(f"{label}: {exc}")
+                continue
             if r.returncode == 0:
                 _check_tree(tmp)
                 if dest.exists():
                     shutil.rmtree(dest)
                 tmp.rename(dest)
                 return
-            errors.append(f"{label}: {r.stderr.strip()[-300:]}")
+            detail = (r.stderr.strip() or r.stdout.strip())[-300:]
+            errors.append(f"{label} exited with code {r.returncode}" + (f": {detail}" if detail else ""))
             shutil.rmtree(tmp)
             tmp.mkdir()
         raise ExtractError(f"could not extract {archive.name}: {'; '.join(errors)}")

@@ -116,7 +116,7 @@ def test_unverified_pairing_needs_an_explicit_manual_dlssg_and_adds_no_spoof_key
     assert ops.install(ctx, g, apply.Request(fg_input="DLSSG"), yes=True).ok
     i = ini_at(root)
     assert i.get("FrameGen", "FGInput") == "DLSSG"
-    assert i.get("Spoofing", "Dxgi") in (None, "auto")
+    assert i.get("Spoofing", "Dxgi") == "false"  # the fresh-install AMD default, not a DLSSG proposal
     assert i.get("Spoofing", "StreamlineSpoofing") in (None, "auto")
 
 

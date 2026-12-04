@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from xemfg.core.config import Config
 from xemfg.core.models import Game, Source, CompatReport, Tier
 from xemfg.gui.core_worker import CoreWorker
 
@@ -34,7 +35,7 @@ def context(ui, calls, hook=lambda ui: None):
     def compat(game):
         calls.append(get_ident())
         return report
-    return SimpleNamespace(library=library, compat=compat)
+    return SimpleNamespace(library=library, compat=compat, config=Config())
 
 
 def collect(worker):

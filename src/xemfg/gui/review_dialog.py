@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFr
                                QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
-from ..core.review import BAD, BLOCKED, CAUTION, INFO, MUTED, OK, READY, WARN, PlanReview
+from ..core.review import BAD, BLOCKED, CAUTION, INFO, MUTED, OK, READY, WARN, PlanReview, ReviewGroup, ReviewRow
 from .theme import C
 
 WIDTH = 720
@@ -273,12 +273,15 @@ class ReviewDialog(_Dialog):
         QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(self.details.y()))
 
 
-def failure_dialog(summary: str, details: str, parent: QWidget | None = None) -> ReviewDialog:
-    """An unexpected error: what happened in one line, the traceback behind the disclosure."""
+def failure_dialog(summary: str, details: str, parent: QWidget | None = None, *,
+                   heading: str = "XeMFG Helper hit an unexpected error",
+                   sentence: str = "The last action may not have finished. Select Scan to see the actual state.",
+                   state_label: str = "Error", reason: str = "") -> ReviewDialog:
+    """A failure: what happened in one line, an optional exact reason, the full text behind the disclosure."""
     review = PlanReview(
-        action="error", heading="XeMFG Helper hit an unexpected error",
-        sentence="The last action may not have finished. Select Scan to see the actual state.",
-        state=BLOCKED, state_label="Error", impact=summary, confirm_label="", technical=details)
+        action="error", heading=heading, sentence=sentence,
+        state=BLOCKED, state_label=state_label, impact=summary, confirm_label="", technical=details,
+        groups=(ReviewGroup("reason", "Exact reason", (ReviewRow(reason),)),) if reason else ())
     return ReviewDialog(review, parent, title="XeMFG Helper error")
 
 

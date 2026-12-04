@@ -28,6 +28,7 @@ def test_gate_real_readiness_cannot_authorize_writes(tmp_path, reader_fails):
         return SimpleNamespace(allowed=True)
     gate = NativePlanGate.__new__(NativePlanGate)
     gate.game = object()
+    gate.plan = SimpleNamespace(preview_only=False)
     gate.ctx = SimpleNamespace(host=SimpleNamespace(readiness=read))
     gate._deployment = lambda: None
     gate.targets = lambda staged, journal: [tmp_path / "game.dll"]

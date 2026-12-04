@@ -281,11 +281,11 @@ def rows(ctx: Context, st: GameState, newest: dict[str, str] | None = None) -> t
         have = fsr.get("version") if fsr.get("kind") == "official" else None
         if best and have and fsr4_mod.vtuple(have) >= fsr4_mod.vtuple(best.version):
             status = "current"
+        elif not have:
+            status = "info"  # the official build is only an alternative for this slot
         elif pinned:
             status = "pinned"
-        elif have:
-            status = "update"
         else:
-            status = "info"  # not an official DLL: the newest official one is shown as an alternative
+            status = "update"
         out.append(Row("fsr4", describe_fsr4(fsr), f"official {best.version}" if best else "-", status))
     return out, ctx.manifest.unverified({k: cur[k] for k in FILE_COMPONENTS if k in cur})

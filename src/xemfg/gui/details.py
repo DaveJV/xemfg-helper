@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (QCheckBox, QSpinBox, QComboBox, QFormLayout, QFra
                                QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from . import art
-from .contracts import BLOCKED, ChoiceOption, ConfigSelection, GameEntry, RenderGpu
+from .contracts import (BLOCKED, CAUTION, REVIEW, UNCHECKED, ChoiceOption, ConfigSelection, GameEntry,
+                        RenderGpu)
 from .theme import C, plain_tooltip
 
 DIRTY_NOTE = "Changes not applied yet."
@@ -152,7 +153,10 @@ class GameDetails(QFrame):
 
     def _show_status(self, game: GameEntry, failure: str) -> None:
         setup = game.setup
-        self.status_title.setText(f"{game.readiness_label}: {setup.headline}")
+        title, tone = f"{game.readiness_label}: {setup.headline}", setup.state
+        if failure and setup.state in (REVIEW, UNCHECKED):  # a clean scan must not outrank a refused change
+            title, tone = "Last attempt did not complete", CAUTION
+        self.status_title.setText(title)
         lines = []
         for issue in setup.issues[:2]:
             if issue.text == setup.headline:
@@ -166,8 +170,8 @@ class GameDetails(QFrame):
             lines.append(f"Last attempt: {failure}")
         self.status_body.setText("\n".join(lines))
         self.status_body.setVisible(bool(lines))
-        if self.status_box.property("tone") != setup.state:
-            self.status_box.setProperty("tone", setup.state)
+        if self.status_box.property("tone") != tone:
+            self.status_box.setProperty("tone", tone)
             self.status_box.style().unpolish(self.status_box)
             self.status_box.style().polish(self.status_box)
         self.status_box.setVisible(game.show_setup_status or bool(failure))

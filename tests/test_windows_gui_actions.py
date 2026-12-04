@@ -224,6 +224,22 @@ def test_production_adapter_preview_builds_but_requires_activation(nat, tmp_path
     assert snap(game.install_dir) == before
 
 
+def test_retained_fsr4_is_a_valid_apply_choice(nat, tmp_path):
+    from xemfg.core.backends.xemfg import UPSCALER_DLL
+    from xemfg.gui.contracts import ChoiceOption
+    from xemfg.gui.production import game_fsr4_options
+
+    world, _, fetcher, dep, _ = nat
+    game = standalone(tmp_path)
+    ctx = native_ctx(world, fetcher, dep, [game])
+    choices = (ChoiceOption("official", "AMD official", default=True),)
+    assert game_fsr4_options(ctx, game, choices) == choices
+    ctx.state = lambda _: SimpleNamespace(files={UPSCALER_DLL: SimpleNamespace(action="kept")})
+    kept = game_fsr4_options(ctx, game, choices)
+    assert len(kept) == 1 and kept[0].value == "keep" and kept[0].default
+    assert game_fsr4_options(ctx, game, ()) == ()
+
+
 def test_worker_close_during_preview_never_writes(nat, tmp_path, ui_window, qtbot):
     window, worker, game, ev = native_window(nat, tmp_path, ui_window)
     before = snap(game.install_dir)
@@ -255,6 +271,31 @@ def test_execution_failure_rolls_back_and_shows_error(nat, tmp_path, ui_window, 
     assert snap(game.install_dir) == before
     assert "injected fixture write failure" in window.status_left.text()
     assert not window.state.selected.optiscaler.installed
+    from xemfg.gui.review_dialog import ReviewDialog
+    dialog = next(dialog for dialog in window.findChildren(ReviewDialog) if dialog.isVisible())
+    assert dialog.windowTitle() == "XeMFG Helper error"
+    assert "injected fixture write failure" in dialog.review.technical
+    dialog.close()
+
+
+def test_review_error_releases_worker_and_keeps_game_untouched(nat, tmp_path, ui_window, qtbot):
+    from xemfg.gui.review_dialog import ReviewDialog
+
+    window, _, game, _ = native_window(nat, tmp_path, ui_window)
+    before = snap(game.install_dir)
+
+    def unavailable(_message):
+        raise RuntimeError("injected review failure")
+
+    window.confirm_prompt = unavailable
+    window.config.apply.click()
+    finish(qtbot, window)
+    assert snap(game.install_dir) == before
+    assert "injected review failure" in window.status_left.text()
+    dialog = next(dialog for dialog in window.findChildren(ReviewDialog) if dialog.isVisible())
+    assert dialog.windowTitle() == "XeMFG Helper error"
+    dialog.close()
+    assert window.config.apply.isEnabled()
 
 
 def test_real_preview_dialog_is_scrollable_and_cancel_is_safe(nat, tmp_path, ui_window, qtbot):

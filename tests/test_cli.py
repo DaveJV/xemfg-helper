@@ -96,3 +96,14 @@ def test_cli_custom_directories_rescan_and_preserve_installs(world, tmp_path, mo
     other.rmdir()
     assert config("remove-root", other).exit_code == 0
     assert Config.load(world.paths.config_file).roots == []
+
+
+def test_version_option_reports_the_project_version():
+    from typer.testing import CliRunner
+
+    from xemfg.cli import app
+    from xemfg.version import project_version
+
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output.strip() == f"XeMFG Helper {project_version()}"

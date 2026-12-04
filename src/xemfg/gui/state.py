@@ -1,12 +1,9 @@
 """View state of the Games page: search, sort, selection, configuration drafts. No Qt here."""
 from __future__ import annotations
 
-import sys
-import tomllib
 from dataclasses import replace
-from importlib import metadata
-from pathlib import Path
 
+from ..version import project_version
 from .contracts import BLOCKED, ConfigSelection, GameEntry, RenderGpu, Snapshot
 
 # table columns, left to right
@@ -166,36 +163,3 @@ class GamesState:
             games = f"{shown} of {games} shown"
         blocked = sum(1 for g in self.snapshot.games if g.compatibility.ready and g.setup.state == BLOCKED)
         return f"{games}  ·  {compatible} compatible" + (f"  ·  {blocked} of those blocked now" if blocked else "")
-
-
-def _executable_version(path: str) -> str:
-    """The ProductVersion string in an executable's version resource; "" when it cannot be read."""
-    try:
-        import pefile
-
-        with pefile.PE(path, fast_load=True) as pe:
-            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
-            for info in getattr(pe, "FileInfo", ()):
-                for entry in info:
-                    for table in getattr(entry, "StringTable", ()):
-                        value = table.entries.get(b"ProductVersion")
-                        if value:
-                            return value.decode("utf-8", "replace")
-    except Exception:  # a version label must never stop the window
-        pass
-    return ""
-
-
-def project_version() -> str:
-    """The packaged executable's version, else the installed distribution or source tree version."""
-    if getattr(sys, "frozen", False) and (packaged := _executable_version(sys.executable)):
-        return packaged
-    try:
-        return metadata.version("xemfg-helper")
-    except metadata.PackageNotFoundError:
-        pass
-    pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
-    try:
-        return tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
-    except (OSError, KeyError, tomllib.TOMLDecodeError):
-        return "unknown"

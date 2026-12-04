@@ -35,6 +35,18 @@ def test_windows_builtin_tar_extracts_without_path_and_with_a_poisoned_cwd(tmp_p
     assert exe.parent == Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 
     dest = tmp_path / "extracted"
+    real_run = cache.subprocess.run
+
+    def run(*args, **kwargs):
+        assert kwargs["creationflags"] & cache.subprocess.CREATE_NO_WINDOW
+        assert kwargs["stdin"] == cache.subprocess.DEVNULL
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(cache.subprocess, "run", run)
+    monkeypatch.setattr(cache, "_extractors", lambda archive, tmp: [
+        ("missing extractor", [str(work / "missing.exe")]),
+        ("Windows tar", [str(exe), "-xf", str(archive), "-C", str(tmp)]),
+    ])
     cache.extract(archive, dest)
     assert (dest / "OptiScaler/OptiScaler.dll").read_bytes() == b"real payload"
     assert (dest / "OptiScaler.ini").read_bytes() == b"[FrameGen]\n"

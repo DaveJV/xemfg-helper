@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0-beta.1 - unreleased
+
+- Show when a game may not load the chosen loader file during the scan, and refuse it before downloading anything.
+- Keep the exact reason for a refused or failed change in Details, and report it in a dialog.
+- Write a rotating diagnostic log with credentials and the account folder name removed.
+- Add `--version` to the command line tool.
+- Fix extraction error reports, console window flashes and misleading update and FSR4 status.
+
 ## 0.3.2 - 2026-11-30
 
 - Automatically close and reopen Steam or Faugus Launcher with confirmation when launch options need to change.

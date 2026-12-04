@@ -17,9 +17,10 @@ from . import frame
 from .assessment import failure_message
 from .contracts import GameChange, ExecutableChoice, GuiBackend, RenderGpu, SettingsChange, Snapshot
 from .details import ConfigPanel, GameDetails
+from .diagnostics import log, log_path
 from .evidence_dialog import EvidenceDialog
 from .games_table import GamesTable
-from .review_dialog import ChoiceDialog, ReviewDialog
+from .review_dialog import ChoiceDialog, ReviewDialog, failure_dialog
 from .settings_page import SettingsPage
 from .state import GamesState, fsr4_visible, project_version
 from .theme import C, plain_tooltip
@@ -53,7 +54,9 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._stopped = worker is None
         self._change_note = ""
-        self._failure: tuple[str, str] | None = None  # (game key, what the last apply or restore reported)
+        # game key -> (plain summary, exact backend text) of its last unfinished change; kept across
+        # scans until that game's next attempt
+        self._failures: dict[str, tuple[str, str]] = {}
         self._pending_review = None  # typed summary of the confirmation being asked right now
         self._splitter_moved = False
         self._auto_scan_pending = bool(auto_scan) and not self.demo
@@ -443,11 +446,24 @@ class MainWindow(QMainWindow):
         self._refresh_status("Unapplied changes discarded")
 
     def _failure_for(self, key: str | None) -> str:
-        return self._failure[1] if self._failure and self._failure[0] == key else ""
+        return self._failures.get(key, ("", ""))[0]
+
+    def _failure_report(self, key: str | None) -> str:
+        summary, exact = self._failures.get(key, ("", ""))
+        return f"{summary}\nExact reason: {exact}" if exact else summary
 
     def _game_job(self, operation, payload):
-        self._failure = None
-        request = self.worker.submit(operation, payload)
+        self._failures.pop(payload.key, None)
+        try:
+            request = self.worker.submit(operation, payload)
+        except RuntimeError as exc:
+            log.exception("Could not submit %s", operation)
+            reason = f"Could not start the change: {exc}"
+            self._failures[payload.key] = (reason, str(exc))
+            self._refresh_selected()
+            self._refresh_status(reason)
+            self._show_game_error(reason, str(exc))
+            return
         self._jobs[request] = operation
         self._active = request
         self._game_key = payload.key
@@ -462,7 +478,7 @@ class MainWindow(QMainWindow):
             self.show_evidence(game)
 
     def _default_show_evidence(self, game) -> None:
-        dialog = EvidenceDialog(game, self, failure=self._failure_for(game.key))
+        dialog = EvidenceDialog(game, self, failure=self._failure_report(game.key))
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
@@ -472,12 +488,10 @@ class MainWindow(QMainWindow):
         if not self.demo and self.phase == "loading":
             self.cancel_scan()
         else:
-            self._failure = None  # a scan the user asks for replaces the last attempt's report
             self.scan()
 
     def _scan_shortcut(self) -> None:
         if self.phase != "loading":
-            self._failure = None
             self.scan()
 
     def scan(self) -> None:
@@ -517,7 +531,10 @@ class MainWindow(QMainWindow):
                 self.state.restore(self._game_key)
             elif outcome.status in ("blocked", "error"):
                 reason = failure_message(outcome.error or reason, outcome.status == "blocked")
-                self._failure = (self._game_key, reason)
+                self._failures[self._game_key] = (reason, outcome.error or "")
+                self._show_game_error(reason, outcome.error, blocked=outcome.status == "blocked")
+            elif outcome.status == "cancelled" and self._failure_for(self._game_key):
+                reason = self._failure_for(self._game_key)
             self._change_note = reason
             self.scan()  # Always observe actual state after success, cancellation or rollback.
             return
@@ -592,6 +609,19 @@ class MainWindow(QMainWindow):
             self._change_note = reason or "SteamGridDB artwork updated"
             self.scan()
 
+    def _show_game_error(self, summary: str, details: str, *, blocked: bool = False) -> None:
+        if self._closing:
+            return
+        text = f"{details}\n\nDiagnostic log\n{log_path()}"
+        if blocked:
+            dialog = failure_dialog(summary, text, self, heading="Game changes were refused",
+                                    sentence="The change was refused. The exact reason is listed below.",
+                                    state_label="Refused", reason=details)
+        else:
+            dialog = failure_dialog(summary, text, self, heading="Could not complete game changes")
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+
     def _notice(self, notice) -> None:
         if notice.request_id == self._active and notice.kind in ("log", "warning", "progress"):
             suffix = f" ({notice.done}/{notice.total})" if notice.kind == "progress" and notice.total else ""
@@ -602,15 +632,23 @@ class MainWindow(QMainWindow):
         if prompt.request_id != self._active:
             self.worker.respond(prompt, False if prompt.kind == "confirm" else None)
             return
-        if prompt.kind == "confirm":
-            self._pending_review = prompt.review
-            try:
+        try:
+            if prompt.kind == "confirm":
+                self._pending_review = prompt.review
                 answer = self.confirm_prompt(prompt.message) is True
-            finally:
-                self._pending_review = None
-            self.worker.respond(prompt, answer)
+            else:
+                answer = self.pick_prompt(prompt.message, prompt.options)
+        except Exception as exc:
+            self.worker.cancel(prompt.request_id)
+            log.exception("Could not show the decision for request %s", prompt.request_id)
+            reason = f"Could not show the decision: {exc}"
+            if self._jobs.get(prompt.request_id) in ("apply_game", "restore_game", "adopt_game"):
+                self._failures[self._game_key] = (reason, str(exc))
+            self._show_game_error(reason, str(exc))
         else:
-            self.worker.respond(prompt, self.pick_prompt(prompt.message, prompt.options))
+            self.worker.respond(prompt, answer)
+        finally:
+            self._pending_review = None
 
     def _default_confirm(self, message: str) -> bool:
         review = self._pending_review

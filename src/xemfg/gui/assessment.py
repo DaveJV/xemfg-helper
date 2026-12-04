@@ -208,6 +208,10 @@ def live_issues(review, source: str) -> tuple[Issue, ...]:
     if source not in LAUNCHER_NAMES or source == "steam":
         if any(b.startswith("Launcher close state is unknown") for b in blockers):
             out.append(Issue("Could not confirm that the launcher is closed.", "Close it, then select Scan."))
+    if any(b.startswith("proxy ") for b in blockers):
+        out.append(Issue("The game may not load the chosen loader file.",
+                         "Details has the exact reason. Another default loader in Settings helps only if "
+                         "the game's .exe imports that name."))
     if not out and blockers:  # never drop a blocker this module does not recognise
         out.extend(Issue(b) for b in blockers)
     return tuple(out)
@@ -274,7 +278,7 @@ def details_text(game: GameEntry, failure: str = "") -> str:
         if issue.next_step:
             lines.append(f"    Next step: {issue.next_step}")
     if failure:
-        lines += ["", "Last attempt", f"  {failure}"]
+        lines += ["", "Last attempt", *(f"  {line}" for line in failure.splitlines())]
     lines += ["", f"Compatibility estimate: {compat.label}", f"  {compat.summary}", f"  {ESTIMATE_NOTE}"]
     for kind, title in SECTIONS:
         items = [i for i in compat.evidence if i.kind == kind]

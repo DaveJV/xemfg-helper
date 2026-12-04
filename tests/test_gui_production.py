@@ -663,7 +663,9 @@ def test_worker_rejects_unknown_operations_before_context(env, qtbot):
 
 def test_gui_core_imports_are_confined_and_have_no_side_effect_modules():
     allowed = {"operations.py": None, "reviews.py": None, "production.py": None, "smoke.py": None,
-               "app.py": "core.context"}  # app builds the worker's Context lazily; reviews runs on the worker
+               "app.py": "core.context",  # app builds the worker's Context lazily; reviews runs on the worker
+               "diagnostics.py": "core.platform",  # only to locate the log in xemfg's data folder
+               "state.py": "version"}  # the shared version label, outside core
     for path in GUI_DIR.glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

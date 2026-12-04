@@ -990,8 +990,18 @@ def config_set(key: str, value: str):
     con.print(f"{key} = {getattr(ctx.config, key)!r}")
 
 
+def _show_version(requested: bool):
+    if requested:
+        from .version import project_version
+
+        typer.echo(f"XeMFG Helper {project_version()}")
+        raise typer.Exit()
+
+
 @app.callback(invoke_without_command=True)
-def main_cb(ctx: typer.Context):
+def main_cb(ctx: typer.Context,
+            version: bool = typer.Option(False, "--version", callback=_show_version, is_eager=True,
+                                         help="show the version and exit")):
     if ctx.invoked_subcommand is None:
         from .tui.app import run_tui
 

@@ -1,6 +1,6 @@
 [project]
 name = "xemfg-helper"
-version = "0.3.2"
+version = "0.4.0-beta.1"
 description = "Install and maintain XeMFG (MFG Unlocker + dashdogy OptiScaler) for Proton games on Linux"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -34,6 +34,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/xemfg"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"pyproject.toml" = "xemfg/data/project.toml"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

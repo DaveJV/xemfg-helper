@@ -201,13 +201,27 @@ class WindowsProductionAdapter:
     def prepare(self, game, request=None, *, restore=False, preview=True):
         from ..ops import apply
         from ..ops.uninstall import build_uninstall
+        from ..platform import PROXY_NAMES, OTHER_PROXY_NAMES
+        loader_names = (*PROXY_NAMES, *OTHER_PROXY_NAMES)
         self.game = game
+
+        def check_loader(name):
+            # The verdict the review and the gate reach from the executable alone, so a refusal costs no
+            # download. Checks that need the payload still run on the finished plan and in the gate.
+            if name.casefold() not in loader_names:
+                return
+            review = self.assess(game, (name,))
+            if not all(p.allows_deployment for p in review.readiness.proxies):
+                raise GameWritesBlocked([WriteBlock(game.exe.parent / name, "proxy-load",
+                                                    "; ".join(review.blockers))])
+
         if restore:
             conflicts = restore_conflicts(self.ctx, game)
             if conflicts:
                 raise ValueError("Restore conflict; backups retained: " + "; ".join(conflicts))
         plan = (build_uninstall(self.ctx, game, preview=preview) if restore else
-                apply.build(self.ctx, game, request or apply.Request(), dry_run=preview).plan)
+                apply.build(self.ctx, game, request or apply.Request(), dry_run=preview,
+                            check_loader=None if preview else check_loader).plan)
         plan.preview_only = bool(preview)  # a dry-run plan is never executable, even after activation
         for op in plan.ops:
             if op.kind in ("copy", "write", "delete"):
@@ -216,10 +230,9 @@ class WindowsProductionAdapter:
                 plan.expect_current(op.src)
         plan.notes.append("Close the game and launchers before confirming. Static proxy evidence is "
                           "a compatibility estimate, not runtime loading proof.")
-        from ..platform import PROXY_NAMES, OTHER_PROXY_NAMES
         proxies = tuple((o.dest.name, o.src) for o in plan.ops
                         if o.kind == "copy" and o.dest.parent == game.exe.parent and
-                        o.dest.name.casefold() in (*PROXY_NAMES, *OTHER_PROXY_NAMES))
+                        o.dest.name.casefold() in loader_names)
         return plan, self.assess(game, proxies)
 
     def execute(self, plan):

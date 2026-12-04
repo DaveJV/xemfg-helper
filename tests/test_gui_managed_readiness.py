@@ -50,6 +50,8 @@ def test_managed_readiness_presentation(qtbot, game, label):
     (("current",), (), "current"),
     (("current", "pinned"), (), "current"),
     (("update", "current"), (), "available"),
+    (("current", "info"), (), "current"),
+    (("update", "info"), (), "available"),
     (("current",), ("nightly",), "unknown"),
     (("info",), (), "unknown"),
     ((), (), "unknown"),
@@ -63,8 +65,8 @@ def test_managed_update_state_uses_local_component_rows(monkeypatch, statuses, u
     class Row:
         def __init__(self, status):
             self.status = status
-            self.installed = "v1"
-            self.newest = "v2" if status == "update" else "v1"
+            self.installed = "?" if status == "info" else "v1"
+            self.newest = {"info": "-", "update": "v2"}.get(status, "v1")
 
     monkeypatch.setattr(components, "rows",
                         lambda ctx, state: (tuple(Row(s) for s in statuses), list(unverified)))

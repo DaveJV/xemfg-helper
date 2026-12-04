@@ -18,6 +18,8 @@ import io
 import sys
 import traceback
 
+from .diagnostics import log, session_log
+
 APP_NAME = "XeMFG Helper"
 APP_USER_MODEL_ID = "DaveJV.XeMFG.Helper"  # groups the taskbar button under the app, not under python.exe
 
@@ -28,6 +30,7 @@ def _has_console() -> bool:
 
 def alert(text: str, *, error: bool = True) -> None:
     """Tell the user something before (or without) Qt: stderr when there is one, else a message box."""
+    (log.error if error else log.info)("%s", text)
     if sys.stderr is not None:
         print(text, file=sys.stderr)
         return
@@ -81,6 +84,7 @@ def _set_app_user_model_id() -> None:
 def _install_excepthook() -> None:
     """Unhandled errors in Qt slots would vanish without a console; show them instead."""
     def hook(exc_type, exc, tb) -> None:
+        log.error("Unhandled GUI exception", exc_info=(exc_type, exc, tb))
         details = "".join(traceback.format_exception(exc_type, exc, tb))
         if sys.stderr is not None:
             sys.stderr.write(details)
@@ -102,6 +106,27 @@ def _install_excepthook() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    with contextlib.ExitStack() as stack:
+        try:
+            path = stack.enter_context(session_log())
+        except OSError as exc:
+            alert(f"Could not open the diagnostic log: {exc}")
+        else:
+            log.info("GUI started; diagnostic log at %s", path)
+        previous_hook = sys.excepthook
+        try:
+            return _main(argv)
+        except Exception:
+            if sys.excepthook is previous_hook:
+                alert(traceback.format_exc())
+            else:
+                sys.excepthook(*sys.exc_info())
+            return 1
+        finally:
+            sys.excepthook = previous_hook
+
+
+def _main(argv: list[str] | None = None) -> int:
     try:
         args = parse_args(argv)
         if args.scan_library and not args.scan_smoke:

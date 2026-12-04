@@ -388,9 +388,22 @@ def test_version_utils_maps_pep440_to_four_numbers():
     module = load_version_utils()
     assert module.numeric_version("0.3.2") == "0.3.2.0"
     assert module.numeric_version("0.4.0rc1") == "0.4.0.0"
+    assert module.numeric_version("0.4.0-beta.1") == "0.4.0.0"
     assert module.numeric_version("1") == "1.0.0.0"
     assert module.numeric_version("2026.12.1.4") == "2026.12.1.4"
     assert module.numeric_version("1.2.3.4.5") == "1.2.3.4"
+
+
+def test_lock_uses_normalized_project_version():
+    import tomllib
+    from packaging.version import Version
+
+    with (REPO_ROOT / "pyproject.toml").open("rb") as fh:
+        version = tomllib.load(fh)["project"]["version"]
+    with (REPO_ROOT / "uv.lock").open("rb") as fh:
+        packages = tomllib.load(fh)["package"]
+    locked = next(p["version"] for p in packages if p["name"] == "xemfg-helper")
+    assert locked == str(Version(version))
 
 
 def test_notice_collector_copies_licenses_and_requires_review_for_unmapped(tmp_path):

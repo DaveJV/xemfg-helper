@@ -58,14 +58,16 @@ class _FirstSnapshot:
 
 
 def readiness_probe(ctx):
-    """The Windows gate's own read-only process and launcher review, for display; None elsewhere.
+    """The Windows gate's own read-only process, launcher and loader review, for display; None elsewhere.
 
-    It inspects no loader file and authorizes nothing: the gate repeats every check on apply.
+    The loader is judged from the executable alone (nothing is downloaded) and nothing is authorized:
+    the gate repeats every check on apply.
     """
     from ..core.context import Context
 
     if not isinstance(ctx, Context) or ctx.host.name != "windows":
         return None
+    from ..core.ops.apply import loader_candidates
     from ..core.windows.beta import WindowsProductionAdapter
     from ..core.windows.deploy import NativeTestDeployment
 
@@ -77,8 +79,14 @@ def readiness_probe(ctx):
                 self.shared = _FirstSnapshot(super()._source())
             return self.shared
 
+        def review(self, game):
+            found = self.assess(game, loader_candidates(self.ctx, game) if game.exe else ())
+            if any(p.allows_deployment for p in found.readiness.proxies):  # apply offers the free names
+                found = replace(found, blockers=tuple(b for b in found.blockers if not b.startswith("proxy ")))
+            return found
+
     fixture = ctx.host.deployment if isinstance(ctx.host.deployment, NativeTestDeployment) else None
-    return ScanReview(ctx, fixture_scope=fixture).assess
+    return ScanReview(ctx, fixture_scope=fixture).review
 
 
 def setup_status(game, compatibility, write_enabled: bool, probe):
@@ -542,7 +550,8 @@ def _update_state(ctx, state) -> str:
         return "unknown"
     if unverified:
         return "unknown"
-    if any(row.installed in ("", "?") or row.newest in ("", "?") for row in checked):
+    checked = [row for row in checked if row.status != "info"]
+    if any(row.installed in ("", "?") or row.newest in ("", "?", "-") for row in checked):
         return "unknown"  # an unestablished version is not an update claim
     statuses = [row.status for row in checked]
     if any(status == "update" for status in statuses):
@@ -550,6 +559,21 @@ def _update_state(ctx, state) -> str:
     if statuses and all(status in ("current", "pinned") for status in statuses):
         return "current"
     return "unknown"
+
+
+def game_fsr4_options(ctx, game, options):
+    """Offer the retained slot explicitly because Apply cannot replace a kept DLL."""
+    from ..core.context import Context
+
+    if not options or game.exe is None or not isinstance(ctx, Context):
+        return options
+    from ..core.backends.xemfg import UPSCALER_DLL
+
+    state = ctx.state(game.exe.parent)
+    slot = state.files.get(UPSCALER_DLL) if state else None
+    if slot is not None and slot.action == "kept":
+        return (ChoiceOption("keep", "Keep existing DLL", default=True),)
+    return options
 
 
 def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):

@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot, Qt
 
 from ..core.review import CAUTION, ReviewRow, decision_review
 from .bridge import ReadOnlyContext, WritesBlocked
+from .diagnostics import log
 
 READ_OPERATIONS = ("scan", "report")
 GAME_OPERATIONS = ("apply_game", "restore_game", "adopt_game")
@@ -129,10 +130,12 @@ class _Thread(QThread):
 
     def log(self, message):
         self.checkpoint()
+        log.info("Request %s: %s", self.request_id, message)
         self.notice.emit(Notice(self.request_id, 'log', str(message)))
 
     def warn(self, message):
         self.checkpoint()
+        log.warning("Request %s: %s", self.request_id, message)
         self.notice.emit(Notice(self.request_id, 'warning', str(message)))
 
     def progress(self, label, done, total):
@@ -147,6 +150,7 @@ class _Thread(QThread):
                 break
             self.request_id, operation, self.cancelled, request = job
             self.committing = False
+            log.info("Request %s started: %s", self.request_id, operation)
             try:
                 self.checkpoint()
                 if operation not in (*READ_OPERATIONS, *CONFIG_OPERATIONS, *GAME_OPERATIONS, *SGDB_OPERATIONS):
@@ -159,9 +163,14 @@ class _Thread(QThread):
             except Cancelled:
                 outcome = Outcome(self.request_id, 'cancelled')
             except WritesBlocked as exc:
+                log.warning("Request %s blocked (%s): %s", self.request_id, operation, exc)
                 outcome = Outcome(self.request_id, 'blocked', error=str(exc))
             except Exception as exc:
+                log.exception("Request %s failed (%s)", self.request_id, operation)
                 outcome = Outcome(self.request_id, 'error', error=f'{type(exc).__name__}: {exc}')
+            if operation in GAME_OPERATIONS and getattr(outcome.report, "message", None):
+                log.info("Request %s: %s", self.request_id, outcome.report.message)
+            log.info("Request %s completed: %s", self.request_id, outcome.status)
             self.outcome.emit(outcome)
         # Release Context on its owning thread as well.
         adapter = None

@@ -179,9 +179,10 @@ class ReadOnlyContext:
                     pass
             # Copy observed evidence to immutable plain values. Never infer a managed install; `current` stays
             # None, so nothing here is "configured", and options are reference only.
+            game_fsr4 = production.game_fsr4_options(self._context, game, fsr4) if ready else ()
             current, managed, enabled = production.game_configuration(
                 self._context, game, report, dmfg if ready else (),
-                production.input_options(report, ready), fsr4 if ready else (), auto)
+                production.input_options(report, ready), game_fsr4, auto)
             compatibility = production.game_compatibility(
                 self._context, game, report, manual_xemfg=managed.manual_xemfg)
             game_dmfg = production.with_live_target(dmfg, current.frame_generation if current else None)
@@ -192,7 +193,7 @@ class ReadOnlyContext:
                 readiness=production.setup_status(game, compatibility, enabled, probe),
                 frame_generation_options=game_dmfg if ready else (),
                 input_options=production.input_options(report, ready),
-                fsr4_options=fsr4 if ready else (),
+                fsr4_options=game_fsr4,
                 target_summary=production.display_target(self._context.config)[1],
                 art_seed=crc32(str(game.key).encode('utf-8', 'replace')) & 0xFFFF,
                 art_portrait=portrait, art_header=header,
