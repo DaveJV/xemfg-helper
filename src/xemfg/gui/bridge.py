@@ -1,7 +1,7 @@
 """Worker-owned scans, explicit profile changes and confirmed core game operations.
 
-The historical ReadOnlyContext name remains for inspection callers. Only apply_game
-and restore_game enter the action adapter; scans never change game files.
+The historical ReadOnlyContext name remains for inspection callers. Only the named
+game action methods enter the action adapter; scans never change game files.
 """
 from __future__ import annotations
 
