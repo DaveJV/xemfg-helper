@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-beta.3 - unreleased
+
+- Detect OpenFG.asi in the official plugins folder beside the game executable and in a custom `[Plugins] Path`, so install, adoption and automatic import refuse it and late arrival is caught before any write.
+
 ## 0.4.0-beta.2 - unreleased
 
 - Warn during the scan when the game's .exe does not reference the chosen loader, and still install it; a definite conflict (KnownDLL, bitness, payload or ownership) still refuses.

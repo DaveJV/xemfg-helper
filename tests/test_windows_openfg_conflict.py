@@ -12,7 +12,7 @@ from xemfg.gui.review_dialog import ReviewDialog
 from xemfg.gui.state import installation_label
 
 from fakes import TIER_FILES
-from test_windows_manual_adopt import manual_files
+from test_windows_manual_adopt import CUSTOM_INI, manual_files
 from test_windows_gui_actions import finish, ui_window  # noqa: F401
 from test_windows_loader_preflight import production_window
 from test_windows_native_deployment import native_ctx, native_only, nat, snap, standalone  # noqa: F401
@@ -22,6 +22,12 @@ OPENFG_FILES = {
     "OpenFG.ini": b"[FrameGen]\nFGOutput=openfg\n",
     "openfg/kernels.bin": b"kernels",
 }
+CUSTOM_PATH_INI = CUSTOM_INI.replace(b"LoadAsiPlugins = true",
+                                     b"LoadAsiPlugins = true\r\nPath = myplugins")
+LATE_PATH_INI = b"[Plugins]\r\nLoadAsiPlugins = true\r\nPath = lateplugins\r\n"
+LATE_ADOPT_INI = CUSTOM_INI.replace(b"LoadAsiPlugins = true",
+                                    b"LoadAsiPlugins = true\r\nPath = lateplugins")
+OPENFG_LOCATIONS = ("exe-plugin", "custom-path")
 
 
 def test_openfg_is_a_blocker_not_missing_loader_evidence(nat, tmp_path, ui_window, qtbot):
@@ -59,6 +65,29 @@ def test_openfg_plugin_in_optiscaler_plugins_is_detected(nat, tmp_path, ui_windo
     assert "OpenFG" in window.state.selected.setup.headline
 
 
+def test_openfg_plugin_in_exe_directory_plugins_is_detected(nat, tmp_path, ui_window):
+    """An official OptiScaler install can keep plugins/ beside the game executable."""
+    window, _, _ = production_window(
+        nat, tmp_path, ui_window,
+        files={**TIER_FILES["native"], "plugins/OpenFG.asi": b"MZ OpenFG plugin"})
+    selected = window.state.selected
+    assert selected.setup_blocked and "OpenFG" in selected.setup.headline
+    assert selected.optiscaler.openfg
+    assert not window.config.apply.isEnabled()
+
+
+def test_openfg_plugin_in_custom_plugins_path_is_detected(nat, tmp_path, ui_window):
+    """OptiScaler's [Plugins] Path can move the folder holding OpenFG.asi."""
+    window, _, _ = production_window(
+        nat, tmp_path, ui_window,
+        files={**TIER_FILES["native"], "myplugins/OpenFG.asi": b"MZ OpenFG plugin",
+               "OptiScaler.ini": CUSTOM_PATH_INI})
+    selected = window.state.selected
+    assert selected.setup_blocked and "OpenFG" in selected.setup.headline
+    assert selected.optiscaler.openfg
+    assert not window.config.apply.isEnabled()
+
+
 def test_openfg_config_only_is_detected(nat, tmp_path, ui_window):
     window, _, _ = production_window(
         nat, tmp_path, ui_window,
@@ -80,16 +109,37 @@ def production(nat, tmp_path, monkeypatch, files=None):
     return game, ctx, adapter
 
 
-def drop_openfg(game):
-    (game.exe.parent / "OpenFgRuntime.dll").write_bytes(b"MZ OpenFG runtime")
+def drop_openfg(game, where="runtime"):
+    root = game.exe.parent
+    if where == "exe-plugin":
+        (root / "plugins").mkdir(exist_ok=True)
+        (root / "plugins" / "OpenFG.asi").write_bytes(b"MZ OpenFG plugin")
+        return
+    if where == "custom-path":
+        (root / "lateplugins").mkdir(exist_ok=True)
+        (root / "lateplugins" / "OpenFG.asi").write_bytes(b"MZ OpenFG plugin")
+        return
+    (root / "OpenFgRuntime.dll").write_bytes(b"MZ OpenFG runtime")
+
+
+def with_openfg(where, base):
+    files = dict(base)
+    if where == "exe-plugin":
+        files["plugins/OpenFG.asi"] = b"MZ OpenFG plugin"
+    else:
+        files["myplugins/OpenFG.asi"] = b"MZ OpenFG plugin"
+        files["OptiScaler.ini"] = CUSTOM_PATH_INI
+    return files
 
 
 @native_only
-def test_openfg_arriving_after_the_preview_is_refused(nat, tmp_path, monkeypatch):
-    game, ctx, adapter = production(nat, tmp_path, monkeypatch)
+@pytest.mark.parametrize("where", ("runtime", *OPENFG_LOCATIONS))
+def test_openfg_arriving_after_the_preview_is_refused(nat, tmp_path, monkeypatch, where):
+    files = {**TIER_FILES["native"], "OptiScaler.ini": LATE_PATH_INI} if where == "custom-path" else None
+    game, ctx, adapter = production(nat, tmp_path, monkeypatch, files)
     plan, review = adapter.prepare(game, apply.Request(), preview=False)
     assert not review.blockers, review.blockers
-    drop_openfg(game)
+    drop_openfg(game, where)
     before = snap(game.install_dir)
     with adapter.activated(), pytest.raises(GameWritesBlocked, match="OpenFG"):
         ops.run_plan(ctx, plan, yes=True)
@@ -130,11 +180,32 @@ def test_openfg_refuses_adoption_and_automatic_import(nat, tmp_path, monkeypatch
 
 
 @native_only
+@pytest.mark.parametrize("where", OPENFG_LOCATIONS)
+def test_openfg_plugin_locations_refuse_adoption_and_automatic_import(nat, tmp_path, monkeypatch, where):
+    files = with_openfg(where, manual_files(nat[1]))
+    game, ctx, _ = production(nat, tmp_path, monkeypatch, files)
+    before = snap(game.install_dir)
+    found = autoimport.run(ctx, game)
+    assert found.status == autoimport.UNSUPPORTED and "OpenFG" in found.reason
+    with pytest.raises(OpError, match="OpenFG"):
+        adopt.build_adopt(ctx, game)
+    from xemfg.gui import production as gui
+    _, status, _ = gui.game_configuration(ctx, game, ctx.compat(game), (), (), ())
+    assert status.openfg and not status.adoptable
+    assert snap(game.install_dir) == before and GameState.load(game.exe.parent) is None
+    assert not nat[0].paths.registry_file.exists()
+
+
+@native_only
 @pytest.mark.parametrize("automatic", [True, False])
-def test_openfg_arriving_after_the_adoption_preview_is_refused(nat, tmp_path, monkeypatch, automatic):
-    game, ctx, adapter = production(nat, tmp_path, monkeypatch, manual_files(nat[1]))
+@pytest.mark.parametrize("where", ("runtime", *OPENFG_LOCATIONS))
+def test_openfg_arriving_after_the_adoption_preview_is_refused(nat, tmp_path, monkeypatch, automatic, where):
+    files = manual_files(nat[1])
+    if where == "custom-path":
+        files["OptiScaler.ini"] = LATE_ADOPT_INI
+    game, ctx, adapter = production(nat, tmp_path, monkeypatch, files)
     plan = adopt.build_adopt(ctx, game, automatic=automatic)
-    drop_openfg(game)
+    drop_openfg(game, where)
     before = snap(game.install_dir)
     with adapter.activated(), pytest.raises(GameWritesBlocked, match="OpenFG"):
         plan.execute(None)

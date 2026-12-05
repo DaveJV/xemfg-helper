@@ -115,6 +115,33 @@ def _owned_by_optiscaler_folder(p: Path, exe_dir: Path) -> bool:
 
 OPENFG_MARKERS = ("OpenFgRuntime.dll", "OpenFG.asi")
 OPENFG_PLUGIN = Path("OptiScaler") / "plugins" / "OpenFG.asi"
+OPENFG_EXE_PLUGIN = Path("plugins") / "OpenFG.asi"
+
+
+def _plugin_evidence(exe_dir: Path, ini: ini_mod.Ini | None) -> list[str]:
+    """OpenFG.asi in every plugin folder OptiScaler may search."""
+    found: list[str] = []
+    candidates = [OPENFG_PLUGIN, OPENFG_EXE_PLUGIN]
+    value = (ini.get("Plugins", "Path") if ini is not None else None) or ""
+    value = value.strip().strip('"').strip()
+    if value and value.casefold() != "auto":
+        custom = Path(value)
+        if not custom.is_absolute():
+            custom = exe_dir / custom
+        candidates.append(custom / "OpenFG.asi")
+    seen: set[str] = set()
+    for rel in candidates:
+        path = exe_dir / rel
+        if not path.is_file():
+            continue
+        try:
+            name = path.relative_to(exe_dir).as_posix()
+        except ValueError:
+            name = str(path)
+        if name.casefold() not in seen:
+            seen.add(name.casefold())
+            found.append(name)
+    return found
 
 
 def openfg_evidence(exe_dir: Path) -> tuple[str, ...]:
@@ -122,23 +149,25 @@ def openfg_evidence(exe_dir: Path) -> tuple[str, ...]:
 
     OpenFG is a separate frame-generation runtime: ``OpenFgRuntime.dll`` plus an
     ``openfg`` folder in the OpenNR OptiScaler fork, or ``OpenFG.asi`` as an
-    official OptiScaler plugin.  XeMFG Helper never replaces it.  A lone
-    ``openfg`` kernel folder or an ``OpenFG.ini`` left behind is not proof.
+    official OptiScaler plugin in its configured ``[Plugins] Path``.  XeMFG
+    Helper never replaces it.  A lone ``openfg`` kernel folder or an
+    ``OpenFG.ini`` left behind is not proof.
     """
     found: list[str] = []
     for name in OPENFG_MARKERS:
         if (exe_dir / name).is_file():
             found.append(name)
-    if (exe_dir / OPENFG_PLUGIN).is_file():
-        found.append(OPENFG_PLUGIN.as_posix())
-    if not found and (exe_dir / "OptiScaler.ini").is_file():
+    ini = None
+    if (exe_dir / "OptiScaler.ini").is_file():
         try:
-            i = ini_mod.Ini(ini_mod.read_text(exe_dir / "OptiScaler.ini"))
+            ini = ini_mod.Ini(ini_mod.read_text(exe_dir / "OptiScaler.ini"))
         except (OSError, ValueError, UnicodeError):
-            i = None
-        if i is not None and any((i.get("FrameGen", key) or "").strip().casefold() == "openfg"
-                                 for key in ("FGInput", "FGOutput")):
-            found.append("OptiScaler.ini [FrameGen] FGOutput=openfg")
+            ini = None
+    found.extend(_plugin_evidence(exe_dir, ini))
+    if not found and ini is not None and any(
+            (ini.get("FrameGen", key) or "").strip().casefold() == "openfg"
+            for key in ("FGInput", "FGOutput")):
+        found.append("OptiScaler.ini [FrameGen] FGOutput=openfg")
     if found:
         for name in ("OpenFG.ini", "openfg"):
             if (exe_dir / name).exists():
