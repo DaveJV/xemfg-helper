@@ -44,6 +44,37 @@ def eligible_update_count(status: LocalStatus | None) -> int:
     return len(seen)
 
 
+def _offers_updates(game) -> bool:
+    """Whether the Updates section would offer this game an actionable update now.
+
+    Unknown management state (a locked or non-production context) keeps the known row; a scan that
+    proved the game is no longer managed, blocked or OpenFG-conflicted drops it.
+    """
+    if game is None or getattr(game, "setup_blocked", False):
+        return False
+    optiscaler = getattr(game, "optiscaler", None)
+    if getattr(optiscaler, "openfg", False):
+        return False
+    if optiscaler is not None and not getattr(optiscaler, "installed", False):
+        return installation_label(game) == "Not checked"
+    return True
+
+
+def _recount_summary(status: LocalStatus) -> str:
+    """The summary adjusted to the rows that remain after applying or dropping an update."""
+    if not status.live:
+        return status.summary
+    available = eligible_update_count(status)
+    if available:
+        return (f"Upstream checked. {available} component update"
+                f"{'s' if available != 1 else ''} available.")
+    if "OpenFG" in status.summary:
+        return status.summary
+    if status.games or status.upstream:
+        return "Upstream checked. Installed components match the latest releases."
+    return "Upstream checked. No managed game is recorded yet."
+
+
 def without_applied_update(status: LocalStatus | None, request) -> LocalStatus | None:
     """The last known live status after one confirmed component update succeeded."""
     if status is None:
@@ -51,11 +82,21 @@ def without_applied_update(status: LocalStatus | None, request) -> LocalStatus |
     games = tuple(item for item in status.games
                   if not (item.game_key == request.key and item.component == request.component
                           and item.version == request.version))
-    summary = status.summary
     remaining = replace(status, games=games)
-    if status.live and eligible_update_count(remaining) == 0:
-        summary = "Upstream checked. Installed components match the latest releases."
-    return replace(remaining, summary=summary)
+    return replace(remaining, summary=_recount_summary(remaining))
+
+
+def reconcile_updates(status: LocalStatus | None, games) -> LocalStatus | None:
+    """Drop known update rows for games that are gone, blocked or OpenFG-conflicted."""
+    if status is None or not status.live:
+        return status
+    by_key = {game.key: game for game in games}
+    kept = tuple(item for item in status.games
+                 if not item.game_key or _offers_updates(by_key.get(item.game_key)))
+    if kept == status.games:
+        return status
+    remaining = replace(status, games=kept)
+    return replace(remaining, summary=_recount_summary(remaining))
 
 
 def _sort_key(game: GameEntry, column: int):

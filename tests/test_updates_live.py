@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from xemfg.core import manifest
 from xemfg.core.context import ScriptedUI
 from xemfg.core.ops import apply, components, install as install_ops
@@ -268,9 +270,81 @@ def test_update_badge_counts_only_live_unique_eligible_updates():
     after = without_applied_update(status, UpdateRequest("faugus:g", "mfgu", "v1.7.3"))
     assert eligible_update_count(after) == 1
     assert not any(row.component == "mfgu" and row.version == "v1.7.3" for row in after.games)
+    assert "1 component update available" in after.summary
     cleared = without_applied_update(after, UpdateRequest("faugus:g", "fsr4", "dll-2"))
     assert eligible_update_count(cleared) == 0
     assert "match the latest releases" in cleared.summary
+
+
+def test_http_fetcher_stop_interrupts_retry_backoff():
+    import httpx
+
+    from xemfg.core.net import HttpFetcher
+
+    class Client:
+        calls = 0
+
+        def get(self, *args, **kwargs):
+            self.calls += 1
+            raise httpx.ConnectError("offline")
+
+    class Stop(Exception):
+        pass
+
+    fetcher = HttpFetcher(retries=3)
+    fetcher.client = Client()
+    checks = {"count": 0}
+
+    def stop():
+        checks["count"] += 1
+        if checks["count"] >= 2:
+            raise Stop()
+
+    fetcher.set_stop(stop)
+    with pytest.raises(Stop):
+        fetcher.get_text("https://example.invalid/release")
+    assert fetcher.client.calls == 1  # the first retry pause was interrupted, not slept through
+    fetcher.set_stop(None)
+
+
+def test_reconcile_drops_updates_for_gone_and_blocked_games():
+    from types import SimpleNamespace
+
+    from xemfg.gui.contracts import LocalStatus, UpdateItem
+    from xemfg.gui.state import eligible_update_count, reconcile_updates
+
+    def item(key):
+        return UpdateItem("mfgu", "MFG Unlocker (XeMFG component)", "v1.7.2", "v1.7.3", "update",
+                          version="v1.7.3", game_key=key, game_title=key)
+
+    def game(key, *, blocked=False, openfg=False, installed=True,
+             summary="Managed by XeMFG Helper"):
+        return SimpleNamespace(key=key, setup_blocked=blocked,
+                               optiscaler=SimpleNamespace(openfg=openfg, installed=installed,
+                                                          manual_xemfg=False, summary=summary))
+
+    alpha, beta, gamma = item("alpha"), item("beta"), item("gamma")
+    status = LocalStatus(True, "Upstream checked. 3 component updates available.", (),
+                         games=(alpha, beta, gamma), live=True)
+    games = (game("alpha"), game("beta", blocked=True), game("gamma", openfg=True))
+
+    reconciled = reconcile_updates(status, games)
+    assert reconciled.games == (alpha,)
+    assert eligible_update_count(reconciled) == 1
+    assert "1 component update available" in reconciled.summary
+
+    # A later scan that proves the setup was restored drops its stale update row.
+    restored = reconcile_updates(reconciled, (game("alpha", installed=False, summary="Not installed"),))
+    assert restored.games == ()
+    assert eligible_update_count(restored) == 0
+
+    cleared = reconcile_updates(reconciled, (game("beta"),))
+    assert cleared.games == ()
+    assert eligible_update_count(cleared) == 0
+    assert "No managed game is recorded yet" in cleared.summary
+    # A non-live local comparison is never rewritten or dropped.
+    local = LocalStatus(False, "Local metadata only", (), games=(alpha,), live=False)
+    assert reconcile_updates(local, ()) is local
 
 
 def test_bundled_component_and_app_versions_are_different_things():

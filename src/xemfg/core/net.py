@@ -26,11 +26,32 @@ class HttpFetcher:
         import httpx
 
         self.retries = retries
+        self._stop = None
         headers = {"User-Agent": "xemfg"}
         # Constructing a cache for a dry-run must not invoke external credential tools.
         self._api_headers = headers
         self._auth_loaded = False
         self.client = httpx.Client(follow_redirects=True, timeout=timeout, headers=headers)
+
+    def set_stop(self, stop) -> None:
+        """A cooperative stop callable (the worker checkpoint) for a background read."""
+        self._stop = stop
+
+    def _check_stop(self) -> None:
+        if self._stop is not None and self._stop():
+            raise FetchError("cancelled")
+
+    def _pause(self, seconds: float) -> None:
+        if self._stop is None:
+            time.sleep(seconds)
+            return
+        deadline = time.monotonic() + seconds
+        while True:
+            self._check_stop()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.1, remaining))
 
     def _get(self, url: str, **kw):
         import httpx
@@ -38,6 +59,7 @@ class HttpFetcher:
         last = None
         for attempt in range(self.retries):
             try:
+                self._check_stop()
                 headers = kw.pop("headers", {})
                 if url.startswith("https://api.github.com/"):
                     # Only a real GitHub API request may consult `gh`; an explicit
@@ -59,7 +81,7 @@ class HttpFetcher:
                 raise
             except httpx.HTTPError as e:
                 last = e
-                time.sleep(1 + attempt)
+                self._pause(1 + attempt)
         raise FetchError(f"{url}: {last}")
 
     def get_text(self, url: str, accept: str | None = None) -> str:
@@ -79,6 +101,7 @@ class HttpFetcher:
         last = None
         for attempt in range(self.retries):
             try:
+                self._check_stop()
                 with self.client.stream("GET", url) as r:
                     if r.status_code == 404:
                         raise FetchError(f"404 Not Found: {url}")
@@ -99,7 +122,7 @@ class HttpFetcher:
             except httpx.HTTPError as e:
                 last = e
                 tmp.unlink(missing_ok=True)
-                time.sleep(1 + attempt)
+                self._pause(1 + attempt)
         raise FetchError(f"download failed {url}: {last}")
 
 

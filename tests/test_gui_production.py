@@ -632,6 +632,15 @@ def test_launch_update_check_is_automatic_nonblocking_single_and_navigation(env,
     assert window.phase == "ready" and window.table.model().rowCount() == 2
     assert window._jobs  # the check is still running on the worker, not blocking the window
     assert window.title_bar.update_badge.isHidden()
+    # The read-only launch check must not lock unrelated work or offer a duplicate refresh.
+    assert not window._is_busy()
+    assert window.scan_button.isEnabled()
+    assert window.add_library.isEnabled()
+    assert window.manage_libraries.isEnabled()
+    assert window.config.isEnabled()
+    window.refresh_updates()
+    window.refresh_updates()
+    assert len(calls) == 1
     release.set()
     finish(qtbot, window)
 
@@ -693,6 +702,95 @@ def test_update_badge_preserves_known_state_on_failure_and_clears_when_current(e
     assert window.title_bar.update_badge.isHidden()
     assert "match the latest releases" in page.summary.text()
     assert not page.update_rows.findChildren(QPushButton)
+
+
+def test_closing_during_the_launch_check_does_not_wait_for_it(env, qtbot, monkeypatch):
+    entered, release = Event(), Event()
+    item = _update_item()
+
+    def live_status(ctx, app_version):
+        entered.set()
+        assert release.wait(10)
+        return _update_status(item)
+
+    monkeypatch.setattr(production, "live_status", live_status)
+    window, _, contexts = env(auto_scan=True)
+    qtbot.waitUntil(entered.is_set, timeout=5000)
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=2000)
+    assert not window.isVisible()  # closing does not hide the window behind the read-only check
+    release.set()
+    qtbot.waitUntil(lambda: window._stopped, timeout=5000)
+    assert contexts[0].config_writes == 0
+
+
+def test_known_updates_survive_a_rescan_and_steamgriddb_completion(env, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    from xemfg.gui.core_worker import Outcome
+
+    item = _update_item()
+    monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
+    window, _, contexts = env(auto_scan=True)
+    finish(qtbot, window)
+    page = window.settings_page.updates_section
+    assert window.title_bar.update_badge.text() == "1"
+    assert page.update_rows.findChildren(QPushButton)
+
+    window.scan()  # the rescan snapshot carries local-only status; the known comparison must stay
+    finish(qtbot, window)
+    assert window.title_bar.update_badge.text() == "1"
+    assert page.update_rows.findChildren(QPushButton)
+
+    window._jobs[77] = "sgdb_status"
+    window._completed(Outcome(77, "ok", report=SimpleNamespace(ok=True, message="SteamGridDB status read")))
+    assert window.title_bar.update_badge.text() == "1"
+    assert page.update_rows.findChildren(QPushButton)
+    assert contexts[0].config_writes == 0
+
+
+def test_badge_clears_after_an_affected_game_is_removed_and_rescanned(env, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    item = _update_item()
+    monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
+    window, _, contexts = env(auto_scan=True)
+    finish(qtbot, window)
+    assert window.title_bar.update_badge.text() == "1"
+
+    contexts[0].games.pop("root:/games/Alpha")
+    window.scan()
+    finish(qtbot, window)
+    assert window.title_bar.update_badge.isHidden()
+    assert not window.settings_page.updates_section.update_rows.findChildren(QPushButton)
+
+
+def test_applying_one_of_two_updates_recounts_the_remaining_summary(env, qtbot, monkeypatch):
+    from types import SimpleNamespace
+
+    from xemfg.gui.contracts import LocalStatus, UpdateItem, UpdateRequest
+    from xemfg.gui.core_worker import Outcome
+
+    alpha = _update_item(key="root:/games/Alpha")
+    beta = _update_item(key="root:/games/Beta", title="Beta")
+    status = LocalStatus(True, "Upstream checked. 2 component updates available.", (),
+                         upstream=(alpha, beta), games=(alpha, beta), live=True)
+    monkeypatch.setattr(production, "live_status", lambda ctx, version: status)
+    games = {g.key: (g, r) for g, r in (make_game("Alpha"), make_game("Beta"))}
+    window, _, contexts = env(games=games, auto_scan=True)
+    finish(qtbot, window)
+    assert window.title_bar.update_badge.text() == "2"
+
+    request = UpdateRequest("root:/games/Alpha", "mfgu", "v1.7.3")
+    window._update_request = request
+    window._game_key = request.key
+    window._jobs[88] = "update_component"
+    window._completed(Outcome(88, "ok", report=SimpleNamespace(ok=True, message="Component updated")))
+    finish(qtbot, window)
+
+    assert window.title_bar.update_badge.text() == "1"
+    assert "1 component update available" in window.settings_page.updates_section.summary.text()
+    assert contexts[0].config_writes == 0
 
 
 def test_local_steam_artwork_and_placeholder_fallback(qtbot, tmp_path):

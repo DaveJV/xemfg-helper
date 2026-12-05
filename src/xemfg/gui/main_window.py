@@ -25,7 +25,7 @@ from .games_table import GamesTable
 from .review_dialog import ChoiceDialog, ReviewDialog, failure_dialog
 from .settings_page import SettingsPage
 from .state import (GamesState, eligible_update_count, fsr4_visible, project_version,
-                    without_applied_update)
+                    reconcile_updates, without_applied_update)
 from .theme import C, plain_tooltip
 from .title_bar import PAGES, TitleBar, app_icon
 
@@ -315,8 +315,14 @@ class MainWindow(QMainWindow):
         self._refresh_pages()
         self._refresh_status(message)
 
+    def _updates_running(self) -> bool:
+        return "check_updates" in self._jobs.values()
+
     def _is_busy(self) -> bool:
-        return bool(self._jobs) or self._closing
+        # A read-only launch check runs on the same serial worker, but it must never lock the
+        # controls or the close path: only operations that change or rescan state are busy.
+        return (self._closing or any(operation != "check_updates"
+                                     for operation in self._jobs.values()))
 
     def _refresh_pages(self) -> None:
         if not hasattr(self, "settings_page"):
@@ -325,8 +331,14 @@ class MainWindow(QMainWindow):
         self.settings_page.show_settings(snapshot.settings, demo=self.demo)
         self.settings_page.show_sgdb(snapshot.sgdb, snapshot.games, demo=self.demo)
         self.settings_page.set_busy(self._is_busy())
+        self._show_known_updates()
+
+    def _show_known_updates(self) -> None:
+        """One source for the badge and the Updates rows, so they can never disagree."""
+        snapshot = self.state.snapshot
         status = self._known_updates or snapshot.updates
-        self.settings_page.show_updates(status, demo=self.demo, busy=self._is_busy())
+        self.settings_page.show_updates(status, demo=self.demo,
+                                        busy=self._is_busy() or self._updates_running())
         if self._updates_error and self._known_updates is not None:
             self.settings_page.show_updates_error(self._updates_error)
         self.title_bar.set_update_badge(eligible_update_count(self._known_updates))
@@ -536,7 +548,7 @@ class MainWindow(QMainWindow):
             self.state.load(self.backend.scan())
             self.refresh(message="Scan finished: demo data, no folders were read")
             return
-        if self.phase == "loading" or self._closing or self._jobs:
+        if self.phase == "loading" or self._is_busy():
             return
         try:
             request = self.worker.submit("scan")
@@ -557,8 +569,8 @@ class MainWindow(QMainWindow):
         if self.demo:
             self.settings_page.show_updates(self.state.snapshot.updates, demo=True, busy=False)
             return
-        if self._closing or self._jobs:
-            return
+        if self._closing or self._updates_running() or self._is_busy():
+            return  # one refresh at a time; unrelated work still does not block the check
         self._auto_updates_pending = False
         try:
             request = self.worker.submit("check_updates")
@@ -587,11 +599,11 @@ class MainWindow(QMainWindow):
         operation = self._jobs.pop(outcome.request_id, None)
         if operation == "check_updates":
             if outcome.status == "ok" and outcome.report is not None:
-                self._known_updates = outcome.report
+                self._known_updates = reconcile_updates(outcome.report, self.state.snapshot.games)
                 self._updates_error = ""
-                self.state.snapshot = replace(self.state.snapshot, updates=outcome.report)
+                self.state.snapshot = replace(self.state.snapshot, updates=self._known_updates)
                 self._refresh_pages()
-                self._refresh_status(outcome.report.summary)
+                self._refresh_status(self._known_updates.summary)
             else:
                 reason = outcome.error or outcome.status
                 self._updates_error = reason
@@ -640,8 +652,7 @@ class MainWindow(QMainWindow):
                 # (ok, rejected, network error, save failure or exception) must restore them.
                 self._refresh_controls()
                 self.settings_page.set_busy(self._is_busy())
-                self.settings_page.show_updates(self.state.snapshot.updates, demo=self.demo,
-                                                busy=self._is_busy())
+                self._show_known_updates()  # keep the known comparison, not a stale rescan snapshot
             return
         if outcome.request_id != self._active:
             return  # a stale or superseded request
@@ -650,6 +661,7 @@ class MainWindow(QMainWindow):
         message = ""
         if outcome.status == "ok":
             self.state.load(outcome.report.snapshot)
+            self._known_updates = reconcile_updates(self._known_updates, self.state.snapshot.games)
             self.scan_errors = tuple(outcome.report.errors)
             self.phase, self.error = "ready", ""
             self._stale_snapshot = False
@@ -895,8 +907,18 @@ class MainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event) -> None:
-        """Keep the window alive until the worker thread has really stopped (it is never terminated)."""
+        """Wait for the worker to stop, except for a background read-only update check."""
         if self._stopped:
+            super().closeEvent(event)
+            return
+        background_only = bool(self._jobs) and all(
+            operation == "check_updates" for operation in self._jobs.values())
+        if background_only and not self._closing:
+            # The launch check downloads nothing and changes nothing; closing must not wait on it.
+            self._closing = True
+            self._refresh_controls()
+            self._refresh_status("Closing…")
+            self.worker.close()
             super().closeEvent(event)
             return
         event.ignore()

@@ -209,9 +209,21 @@ class ReadOnlyContext:
         return self.scan(checkpoint, request)
 
     def check_updates(self, checkpoint, request=None):
-        """Explicit Updates Refresh: read live upstream releases and compare them read-only."""
+        """Explicit Updates Refresh: read live upstream releases and compare them read-only.
+
+        The context's HTTP fetcher honors the worker checkpoint so closing the window can stop a
+        launch check between retries instead of waiting out its backoff.
+        """
         checkpoint()
-        return production.live_status(self._context, project_version())
+        fetcher = getattr(self._context, "fetcher", None)
+        set_stop = getattr(fetcher, "set_stop", None)
+        if set_stop is not None:
+            set_stop(checkpoint)
+        try:
+            return production.live_status(self._context, project_version())
+        finally:
+            if set_stop is not None:
+                set_stop(None)
 
     # ---------------------------------------------------------------- explicit configuration changes
 
