@@ -724,6 +724,127 @@ def test_closing_during_the_launch_check_does_not_wait_for_it(env, qtbot, monkey
     assert contexts[0].config_writes == 0
 
 
+def test_offline_check_keeps_known_status_without_a_scripted_failure(env, qtbot):
+    """A real live_status returns a normal outcome with live=False when upstream is unreadable."""
+    from dataclasses import replace
+    from PySide6.QtWidgets import QPushButton
+
+    window, _, contexts = env(auto_scan=False)
+    item = _update_item()
+    known = _update_status(item)
+    window._known_updates = known
+    window.state.snapshot = replace(window.state.snapshot, updates=known)
+    window.refresh()
+    page = window.settings_page.updates_section
+    assert window.title_bar.update_badge.text() == "1"
+
+    page.refresh.click()  # this fake context has no manifest, so live_status is non-live
+    finish(qtbot, window)
+
+    assert window.title_bar.update_badge.text() == "1"
+    assert window.title_bar.update_badge.isVisibleTo(window)
+    assert "last known component state" in page.summary.text()
+    assert page.update_rows.findChildren(QPushButton)
+    assert contexts[0].config_writes == 0
+
+
+def test_user_work_runs_while_the_update_check_is_still_blocked(env, qtbot, monkeypatch, tmp_path):
+    entered, release = Event(), Event()
+    item = _update_item()
+
+    def live_status(ctx, version):
+        entered.set()
+        assert release.wait(10)
+        return _update_status(item)
+
+    monkeypatch.setattr(production, "live_status", live_status)
+    window, _, contexts = env(auto_scan=True)
+    qtbot.waitUntil(entered.is_set, timeout=5000)
+    context = contexts[0]
+    before = len(context.seen_roots)
+
+    window.scan()
+    qtbot.waitUntil(lambda: len(context.seen_roots) > before, timeout=3000)
+    qtbot.waitUntil(lambda: window.phase == "ready", timeout=3000)
+    assert window._updates_running()  # the check is still waiting on the network
+
+    folder = tmp_path / "extra-library"
+    folder.mkdir()
+    window.pick_directory = lambda title: str(folder)
+    writes = context.config_writes
+    assert window.add_library_folder()
+    qtbot.waitUntil(lambda: context.config_writes > writes, timeout=3000)
+    qtbot.waitUntil(lambda: window.phase == "ready" and not window._is_busy(), timeout=3000)
+    assert window._updates_running()
+
+    release.set()
+    finish(qtbot, window)
+    assert window.title_bar.update_badge.text() == "1"
+
+
+def test_close_while_update_check_is_blocked_does_not_join_the_network(env, qtbot, monkeypatch):
+    entered, release, returned = Event(), Event(), Event()
+    item = _update_item()
+
+    def live_status(ctx, version):
+        entered.set()
+        assert release.wait(10)
+        returned.set()
+        return _update_status(item)
+
+    monkeypatch.setattr(production, "live_status", live_status)
+    window, worker, contexts = env(auto_scan=True)
+    qtbot.waitUntil(entered.is_set, timeout=5000)
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=2000)
+    assert worker.wait(3000)  # the serial worker is idle even though the check is blocked
+    release.set()
+    qtbot.waitUntil(returned.is_set, timeout=5000)
+    assert contexts[0].config_writes == 0
+
+
+def test_failed_initial_scan_does_not_discard_a_live_update_comparison(env, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    item = _update_item()
+    monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
+    state = {"fail": True}
+
+    def fail():
+        if state["fail"]:
+            raise OSError("disk unreadable")
+
+    window, _, _ = env(fail=fail, auto_scan=True)
+    finish(qtbot, window)
+    assert window.phase == "error" and window.state.snapshot.games == ()
+    assert window.title_bar.update_badge.text() == "1"
+    assert window.settings_page.updates_section.update_rows.findChildren(QPushButton)
+
+    state["fail"] = False
+    window.scan()
+    finish(qtbot, window)
+    assert window.phase == "ready" and window.table.model().rowCount() == 2
+    assert window.title_bar.update_badge.text() == "1"
+
+
+def test_cancelled_initial_scan_does_not_discard_a_live_update_comparison(env, qtbot, monkeypatch):
+    entered, release = Event(), Event()
+    item = _update_item()
+
+    def fail():
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
+    window, _, _ = env(fail=fail, auto_scan=True)
+    qtbot.waitUntil(entered.is_set, timeout=5000)
+    window.scan_button.click()  # becomes Cancel
+    release.set()
+    finish(qtbot, window)
+    assert window.phase == "idle"
+    assert window.title_bar.update_badge.text() == "1"
+
+
 def test_known_updates_survive_a_rescan_and_steamgriddb_completion(env, qtbot, monkeypatch):
     from PySide6.QtWidgets import QPushButton
 

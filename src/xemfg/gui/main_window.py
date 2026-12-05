@@ -70,6 +70,9 @@ class MainWindow(QMainWindow):
         # last successful comparison so the badge and rows do not vanish on a transient network error.
         self._auto_updates_pending = bool(auto_scan) and not self.demo
         self._known_updates: LocalStatus | None = None
+        # A comparison may only be filtered against a library that was actually read. A failed or
+        # cancelled initial scan leaves the snapshot empty, which must not look like "no games".
+        self._scan_confirmed = self.demo
         self._updates_error = ""
         self._update_request = None
         self.state = GamesState(backend.scan() if self.demo else EMPTY_SNAPSHOT)
@@ -319,10 +322,16 @@ class MainWindow(QMainWindow):
         return "check_updates" in self._jobs.values()
 
     def _is_busy(self) -> bool:
-        # A read-only launch check runs on the same serial worker, but it must never lock the
-        # controls or the close path: only operations that change or rescan state are busy.
+        # The read-only launch check runs off the serial worker; it must never lock the controls
+        # or the close path. Only operations that change or rescan state are busy.
         return (self._closing or any(operation != "check_updates"
                                      for operation in self._jobs.values()))
+
+    def _known_update_status(self, status: LocalStatus | None) -> LocalStatus | None:
+        """Reconcile only against a library that was actually scanned."""
+        if status is None or not self._scan_confirmed:
+            return status
+        return reconcile_updates(status, self.state.snapshot.games)
 
     def _refresh_pages(self) -> None:
         if not hasattr(self, "settings_page"):
@@ -573,7 +582,10 @@ class MainWindow(QMainWindow):
             return  # one refresh at a time; unrelated work still does not block the check
         self._auto_updates_pending = False
         try:
-            request = self.worker.submit("check_updates")
+            # Read-only checks get their own lane so Scan, library edits and closing keep working
+            # while the network is slow or unreachable. Older/fake workers keep the serial path.
+            submit = getattr(self.worker, "submit_background", None) or self.worker.submit
+            request = submit("check_updates")
         except RuntimeError as exc:
             self._refresh_status(f"Could not check upstream: {exc}")
             return
@@ -598,20 +610,25 @@ class MainWindow(QMainWindow):
     def _completed(self, outcome) -> None:
         operation = self._jobs.pop(outcome.request_id, None)
         if operation == "check_updates":
-            if outcome.status == "ok" and outcome.report is not None:
-                self._known_updates = reconcile_updates(outcome.report, self.state.snapshot.games)
+            report = outcome.report if outcome.status == "ok" else None
+            # live_status also returns a normal-looking result when upstream could not be read
+            # (live=False, with the failure in error/details). That is a failed check, not a
+            # current comparison, so it must never replace or clear the known update state.
+            if report is not None and getattr(report, "live", False):
+                self._known_updates = self._known_update_status(report)
                 self._updates_error = ""
                 self.state.snapshot = replace(self.state.snapshot, updates=self._known_updates)
                 self._refresh_pages()
                 self._refresh_status(self._known_updates.summary)
             else:
-                reason = outcome.error or outcome.status
+                reason = (str(getattr(report, "error", "") or outcome.error or outcome.status)
+                          if report is not None else (outcome.error or outcome.status))
                 self._updates_error = reason
                 if self._known_updates is not None:
                     self._refresh_pages()
                     self._refresh_status("Upstream check failed; showing the last known component state")
                 else:
-                    status = LocalStatus(
+                    status = report if report is not None else LocalStatus(
                         False, "Upstream component releases could not be read. Nothing was changed.",
                         (f"Upstream check failed: {reason}",))
                     self.settings_page.show_updates(status, demo=False, busy=False)
@@ -661,7 +678,8 @@ class MainWindow(QMainWindow):
         message = ""
         if outcome.status == "ok":
             self.state.load(outcome.report.snapshot)
-            self._known_updates = reconcile_updates(self._known_updates, self.state.snapshot.games)
+            self._scan_confirmed = True
+            self._known_updates = self._known_update_status(self._known_updates)
             self.scan_errors = tuple(outcome.report.errors)
             self.phase, self.error = "ready", ""
             self._stale_snapshot = False

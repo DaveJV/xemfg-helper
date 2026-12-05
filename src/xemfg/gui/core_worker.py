@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from queue import Queue
-from threading import Condition, Event
+from threading import Condition, Event, Lock, Thread
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot, Qt
 
@@ -16,6 +16,9 @@ from .bridge import ReadOnlyContext, WritesBlocked
 from .diagnostics import log
 
 READ_OPERATIONS = ("scan", "report", "check_updates")
+# Read-only work that must never make a user action wait behind it. It runs on its own daemon
+# thread so the serial worker (and the close path) only ever owns state-changing jobs.
+BACKGROUND_OPERATIONS = ("check_updates",)
 GAME_OPERATIONS = ("apply_game", "restore_game", "adopt_game", "update_component")
 CONFIG_OPERATIONS = ("add_root", "remove_root", "add_game", "set_executable", "save_settings")
 # Optional artwork integration. Every one is an explicit user action except local status reads.
@@ -25,6 +28,30 @@ SGDB_OPERATIONS = ("sgdb_status", "sgdb_save_key", "sgdb_accept_key", "sgdb_vali
 
 class Cancelled(Exception):
     pass
+
+
+class _BackgroundUI:
+    """The read-only UI for a background check: it can report progress but never prompts."""
+
+    def __init__(self, checkpoint) -> None:
+        self._checkpoint = checkpoint
+
+    def confirm(self, message: str) -> bool:
+        self._checkpoint()
+        return False
+
+    def pick(self, prompt: str, options: list[str]) -> int | None:
+        self._checkpoint()
+        return None
+
+    def log(self, message: str) -> None:
+        self._checkpoint()
+
+    def warn(self, message: str) -> None:
+        self._checkpoint()
+
+    def progress(self, label: str, done: int, total: int | None) -> None:
+        self._checkpoint()
 
 
 @dataclass(frozen=True)
@@ -181,18 +208,23 @@ class CoreWorker(QObject):
     prompt = Signal(object)
     notice = Signal(object)
     stopped = Signal()
+    background_outcome = Signal(object)  # internal: delivered from a daemon read-only thread
 
     def __init__(self, context_factory, parent=None):
         super().__init__(parent)
+        self._factory = context_factory
         self._thread = _Thread(context_factory)
         self._serial = 0
         self._requests = {}
         self._closing = False
+        self._background = None
+        self._background_lock = Lock()
         queued = Qt.ConnectionType.QueuedConnection
         self._thread.outcome.connect(self._complete, queued)
         self._thread.prompt.connect(self._prompt, queued)
         self._thread.notice.connect(self._notice, queued)
         self._thread.finished.connect(self.stopped, queued)
+        self.background_outcome.connect(self._complete, queued)
         self._thread.start()
 
     def submit(self, operation='scan', request=None):
@@ -203,6 +235,54 @@ class CoreWorker(QObject):
         self._requests[self._serial] = token
         self._thread.jobs.put((self._serial, operation, token, request))
         return self._serial
+
+    def submit_background(self, operation='check_updates', request=None):
+        """Run one read-only check off the serial worker so user work never waits for the network.
+
+        The thread is a daemon: closing the window never waits on or destroys a running QThread.
+        """
+        if self._closing:
+            raise RuntimeError('worker is closing')
+        if operation not in BACKGROUND_OPERATIONS:
+            raise ValueError(f'{operation} is not a background read')
+        with self._background_lock:
+            if self._background is not None:
+                raise RuntimeError('a background read is already running')
+            self._serial += 1
+            serial = self._serial
+            token = Event()
+            self._requests[serial] = token
+            thread = Thread(target=self._run_background,
+                            args=(serial, operation, token, request),
+                            name=f'xemfg-{operation}', daemon=True)
+            self._background = thread
+        thread.start()
+        return serial
+
+    def _run_background(self, request_id, operation, token, request):
+        def checkpoint():
+            if self._closing or token.is_set():
+                raise Cancelled()
+
+        outcome = None
+        try:
+            checkpoint()
+            adapter = ReadOnlyContext(self._factory, _BackgroundUI(checkpoint))
+            result = getattr(adapter, operation)(checkpoint, request)
+            checkpoint()
+            outcome = Outcome(request_id, 'ok', result)
+        except Cancelled:
+            outcome = Outcome(request_id, 'cancelled')
+        except WritesBlocked as exc:
+            outcome = Outcome(request_id, 'blocked', error=str(exc))
+        except Exception as exc:
+            log.exception("Background request %s failed (%s)", request_id, operation)
+            outcome = Outcome(request_id, 'error', error=f'{type(exc).__name__}: {exc}')
+        finally:
+            with self._background_lock:
+                self._background = None
+        if not self._closing:
+            self.background_outcome.emit(outcome)
 
     def cancel(self, request_id):
         token = self._requests.get(request_id)
