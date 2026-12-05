@@ -6,6 +6,7 @@
 - Keep the exact reason for a refused or failed change in Details, and report it in a dialog.
 - Write a rotating diagnostic log with credentials and the account folder name removed.
 - Add `--version` to the command line tool.
+- Fix the pre-release Windows installer build and order pre-releases correctly when refusing downgrades.
 - Fix extraction error reports, console window flashes and misleading update and FSR4 status.
 
 ## 0.3.2 - 2026-11-30

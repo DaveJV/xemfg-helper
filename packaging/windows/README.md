@@ -112,8 +112,10 @@ Useful switches: `-Force` replaces an existing work/output directory,
 artifact-only smoke test after the build. `-Version` is fixture-only.
 
 The version comes from `[project].version` in `pyproject.toml`. The four-number
-PE resource is derived from it (`0.4.0rc1` → `0.4.0.0`), and the full string is
-kept as ProductVersion. On a tag build the tag must be `v<version>`.
+PE fields (`FileVersion` and the numeric `ProductVersion`) are derived from it
+(`0.4.0rc1` → `0.4.0.0`), and the full PEP 440 label is kept as the textual
+`ProductVersion` (`VersionInfoProductTextVersion`). On a tag build the tag must
+be `v<version>`.
 
 ## What the installer does
 
@@ -128,7 +130,7 @@ kept as ProductVersion. On a tag build the tag must be `v<version>`.
 | upgrade | same AppId in place; `_internal`, `licenses` and the two exes are replaced after `[InstallDelete]` |
 | user data preserved | installer never reads or deletes `%LOCALAPPDATA%\xemfg` |
 | managed game files preserved | installer never reads or deletes game folders or `.xemfg` state |
-| downgrade | interactive confirmation; silent downgrade refused unless `/ALLOWDOWNGRADE` |
+| downgrade | interactive confirmation; silent downgrade refused unless `/ALLOWDOWNGRADE`; pre-releases sort below the matching final release (PEP 440) |
 | running app | `AppMutex=Local\XeMFG-Helper.SingleInstance`; `CloseApplications=no` so a transaction is never force-closed |
 | notices | `licenses\` in the payload; `InfoBeforeFile` page, no click-through |
 | long paths / DPI | `longPathAware`, `PerMonitorV2` in the embedded manifest |

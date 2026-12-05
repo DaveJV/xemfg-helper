@@ -150,6 +150,8 @@ installer.
 `-Setup` is installed first and `-UpgradeSetup` second. The second build must be
 the same version or newer: the installer refuses a silent downgrade unless
 `/ALLOWDOWNGRADE` is passed, and this validation deliberately does not pass it.
+Pre-release labels are ordered per PEP 440, so `0.4.0-beta.1` < `0.4.0-beta.2` <
+`0.4.0` and installing a beta over the matching final release is a downgrade.
 With only 0.3.2 available, run the install/uninstall case; to exercise upgrade,
 build a newer candidate (for example 0.3.3), or install the previous 0.3.1 build
 first and upgrade it to 0.3.2.

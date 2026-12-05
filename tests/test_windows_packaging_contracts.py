@@ -1,8 +1,10 @@
 """Static and unit contracts for the Windows packaging scaffold.
 
-These tests do not build an installer and do not run one. They read the
-packaging files, parse the icon and manifest, and exercise the notice collector
-against fabricated site-packages on every platform. The end-to-end fixture build
+These tests do not build or run the product installer. They read the packaging
+files, parse the icon and manifest, and exercise the notice collector against
+fabricated site-packages on every platform. On a host with Inno Setup, the
+version-comparison contract compiles a no-files probe installer whose
+InitializeSetup aborts before any install action. The end-to-end fixture build
 is a Windows-only command documented in packaging/windows/README.md.
 
 Run: pytest tests/test_windows_packaging_contracts.py
@@ -14,6 +16,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -44,6 +47,21 @@ def load_version_utils():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def find_iscc() -> str | None:
+    candidates = [os.environ.get("XEMFG_ISCC", "")]
+    if os.environ.get("LOCALAPPDATA"):
+        candidates.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Inno Setup 6", "ISCC.exe"))
+        candidates.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Inno Setup 7", "ISCC.exe"))
+    if os.environ.get("ProgramFiles(x86)"):
+        candidates.append(os.path.join(os.environ["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe"))
+    if os.environ.get("ProgramFiles"):
+        candidates.append(os.path.join(os.environ["ProgramFiles"], "Inno Setup 6", "ISCC.exe"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return shutil.which("ISCC")
 
 
 def make_site_packages(root: Path) -> Path:
@@ -273,6 +291,95 @@ def test_inno_script_is_per_user_non_admin_and_preserves_data():
     assert "WizardSilent" in iss
     assert "{7F2D9C4A-3B6E-4E21-9C5D-2A8B1F0D7E63}" in iss
     assert "{7F2D9C4A-3B6E-4E21-9C5D-2A8B1F0D7E63}" in read("README.md")
+
+
+def test_installer_keeps_binary_and_text_versions_separate():
+    iss = read("XeMFG.iss")
+    # VersionInfoProductVersion is the binary PE field: up to four numbers only.
+    # The PEP 440 label (for example 0.4.0-beta.1) belongs in the text field.
+    assert "VersionInfoProductVersion={#VersionInfoVersion}" in iss
+    assert "VersionInfoProductTextVersion={#AppVersion}" in iss
+    assert "VersionInfoProductVersion={#AppVersion}" not in iss
+
+
+def test_installer_version_compare_orders_prereleases(tmp_path):
+    iscc = find_iscc()
+    if not iscc:
+        pytest.skip("Inno Setup is not installed")
+    iss = read("XeMFG.iss")
+    start = iss.index("function NextNumber")
+    end = iss.index("function HasDowngradeFlag")
+    functions = iss[start:end]
+
+    cases = [
+        ("final-vs-beta", "0.4.0", "0.4.0-beta.1", 1),
+        ("beta-vs-final", "0.4.0-beta.1", "0.4.0", -1),
+        ("beta1-vs-beta2", "0.4.0-beta.1", "0.4.0-beta.2", -1),
+        ("beta2-vs-beta10", "0.4.0-beta.2", "0.4.0-beta.10", -1),
+        ("rc-vs-beta", "0.4.0rc1", "0.4.0-beta.9", 1),
+        ("dev-vs-alpha", "0.4.0.dev1", "0.4.0a1", -1),
+        ("post-vs-final", "0.4.0.post1", "0.4.0", 1),
+        ("same", "0.4.0", "0.4.0", 0),
+        ("new-core", "0.4.1-beta.1", "0.4.0", 1),
+        ("old-release-vs-beta", "0.3.2", "0.4.0-beta.1", -1),
+        ("same-beta", "0.4.0-beta.1", "0.4.0-beta.1", 0),
+    ]
+    statements = "\n".join(
+        f"  Lines := Lines + IntToStr(CompareVersions('{a}', '{b}')) + "
+        f"' {name} {expected}' + #13#10;"
+        for name, a, b, expected in cases
+    )
+    out_dir = str(tmp_path / "out").replace("\\", "\\\\")
+    probe = f"""[Setup]
+AppId={{{{9A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D}}}}
+AppName=XeMFG version compare probe
+AppVersion=1.0
+DefaultDirName={{tmp}}\\xemfg-version-probe
+Uninstallable=no
+PrivilegesRequired=lowest
+CreateUninstallRegKey=no
+OutputDir={out_dir}
+OutputBaseFilename=probe
+
+[Code]
+{functions}
+function InitializeSetup(): Boolean;
+var
+  Target, Lines: String;
+begin
+  Target := ExpandConstant('{{param:RESULT|}}');
+  Lines := '';
+{statements}
+  if Target <> '' then
+    SaveStringToFile(Target, Lines, False);
+  Result := False;  // abort before any install action
+end;
+"""
+    probe_path = tmp_path / "probe.iss"
+    probe_path.write_text(probe, encoding="utf-8")
+    compiled = subprocess.run(
+        [iscc, "/Qp", str(probe_path)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        cwd=REPO_ROOT,
+    )
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+
+    result = tmp_path / "result.txt"
+    ran = subprocess.run(
+        [str(tmp_path / "out" / "probe.exe"), "/VERYSILENT", "/NORESTART", f"/RESULT={result}"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    # InitializeSetup returns False, so Setup aborts (nonzero) without installing.
+    assert ran.returncode != 0
+    assert result.is_file(), ran.stdout + ran.stderr
+    actual = [line.strip() for line in result.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    # Each line is the actual CompareVersions result, the case label, and the
+    # expected value, so a mismatch is visible in the assertion.
+    assert actual == [f"{wanted} {name} {wanted}" for name, _a, _b, wanted in cases]
 
 
 def test_build_script_uses_pyproject_version_and_is_hash_checked():

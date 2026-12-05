@@ -261,7 +261,9 @@ try {
             'Tasks: desktopicon',
             'Flags: unchecked',
             'InfoBeforeFile={#SourceDir}\licenses\THIRD_PARTY_NOTICES.txt',
-            'VersionInfoVersion={#VersionInfoVersion}'
+            'VersionInfoVersion={#VersionInfoVersion}',
+            'VersionInfoProductVersion={#VersionInfoVersion}',
+            'VersionInfoProductTextVersion={#AppVersion}'
         )) {
         Assert-Contains $IssPath $required 'XeMFG.iss'
     }

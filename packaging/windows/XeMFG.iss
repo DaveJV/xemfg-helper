@@ -70,7 +70,9 @@ VersionInfoCompany=DaveJV
 VersionInfoDescription=XeMFG Helper Setup
 VersionInfoCopyright=Copyright (C) DaveJV
 VersionInfoProductName=XeMFG Helper
-VersionInfoProductVersion={#AppVersion}
+; The binary product version must be numeric; the full PEP 440 label stays textual.
+VersionInfoProductVersion={#VersionInfoVersion}
+VersionInfoProductTextVersion={#AppVersion}
 
 [Tasks]
 ; Optional and unchecked by default.
@@ -129,18 +131,78 @@ begin
   Result := StrToIntDef(Digits, 0);
 end;
 
+function VersionCore(const Value: String; var Suffix: String): String;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := '';
+  Suffix := '';
+  for I := 1 to Length(Value) do
+  begin
+    C := Value[I];
+    if ((C >= '0') and (C <= '9')) or (C = '.') then
+      Result := Result + C
+    else
+    begin
+      Suffix := Lowercase(Copy(Value, I, Length(Value) - I + 1));
+      Exit;
+    end;
+  end;
+end;
+
+function StartsWith(const Value, Prefix: String): Boolean;
+begin
+  Result := Copy(Value, 1, Length(Prefix)) = Prefix;
+end;
+
+function PreReleaseRank(const Suffix: String): Integer;
+var
+  S: String;
+begin
+  S := Suffix;
+  while (Length(S) > 0) and ((S[1] = '-') or (S[1] = '.') or (S[1] = '_') or (S[1] = '+')) do
+    S := Copy(S, 2, Length(S) - 1);
+  if S = '' then
+    Result := 4  // a final release is newer than any pre-release
+  else if StartsWith(S, 'dev') then
+    Result := 0
+  else if StartsWith(S, 'alpha') or StartsWith(S, 'a') then
+    Result := 1
+  else if StartsWith(S, 'beta') or StartsWith(S, 'b') then
+    Result := 2
+  else if StartsWith(S, 'rc') or StartsWith(S, 'c') or StartsWith(S, 'pre') then
+    Result := 3
+  else if StartsWith(S, 'post') then
+    Result := 5
+  else
+    Result := 4;  // local/unknown suffix does not make the build older
+end;
+
+function SuffixNumber(const Suffix: String): Integer;
+var
+  I: Integer;
+  Digits: String;
+begin
+  Digits := '';
+  for I := 1 to Length(Suffix) do
+    if (Suffix[I] >= '0') and (Suffix[I] <= '9') then
+      Digits := Digits + Suffix[I];
+  Result := StrToIntDef(Digits, 0);
+end;
+
 function CompareVersions(A, B: String): Integer;
 var
-  I, NA, NB: Integer;
-  LA, LB: String;
+  I, NA, NB, RA, RB, SA, SB: Integer;
+  CA, CB, TA, TB: String;
 begin
   Result := 0;
-  LA := A;
-  LB := B;
+  CA := VersionCore(A, TA);
+  CB := VersionCore(B, TB);
   for I := 1 to 4 do
   begin
-    NA := NextNumber(LA);
-    NB := NextNumber(LB);
+    NA := NextNumber(CA);
+    NB := NextNumber(CB);
     if NA > NB then
     begin
       Result := 1;
@@ -151,8 +213,48 @@ begin
       Result := -1;
       Exit;
     end;
-    if (LA = '') and (LB = '') then
+    if (CA = '') and (CB = '') then
+      Break;
+  end;
+  // Equal numeric core: apply the PEP 440 ordering for a/b/rc/pre, dev,
+  // post and the final release, so a beta cannot silently replace a final
+  // build (or an older beta) with the same core numbers.
+  RA := PreReleaseRank(TA);
+  RB := PreReleaseRank(TB);
+  if RA < RB then
+  begin
+    Result := -1;
+    Exit;
+  end;
+  if RA > RB then
+  begin
+    Result := 1;
+    Exit;
+  end;
+  if ((RA >= 0) and (RA <= 3)) or (RA = 5) then
+  begin
+    SA := SuffixNumber(TA);
+    SB := SuffixNumber(TB);
+    if SA < SB then
+    begin
+      Result := -1;
       Exit;
+    end;
+    if SA > SB then
+    begin
+      Result := 1;
+      Exit;
+    end;
+    if Lowercase(TA) < Lowercase(TB) then
+    begin
+      Result := -1;
+      Exit;
+    end;
+    if Lowercase(TA) > Lowercase(TB) then
+    begin
+      Result := 1;
+      Exit;
+    end;
   end;
 end;
 
