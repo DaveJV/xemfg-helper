@@ -42,12 +42,12 @@ Proxy loading
     runtime-loaded state is only produced by an explicit probe that reports the
     module path, and only when that path is the proxy name inside the game
     folder.  No probe is bundled, because a read-only loaded-module reader does
-    not exist here.  Name-reference evidence is refused for deployment unless
-    the caller explicitly opts in with ``allow_static_name_reference=True``.
-    Absence of a direct import is ``UNKNOWN`` with ``advisory=True``: a dynamic
-    ``LoadLibrary``, a dependency of another module or another process can
-    still load the name, so it is reported as a warning and never blocks
-    deployment.  Unreadable executable or proxy evidence stays a conflict.
+    not exist here.  Static name-reference evidence never decides eligibility,
+    with or without a direct import: both are compatibility detail, because a
+    dynamic ``LoadLibrary``, a dependency of another module or another process
+    can still load the name.  Neither form is a user-facing warning.  Genuine
+    conflicts (KnownDLLs, API-set names, invalid names, bitness or payload
+    mismatch, unreadable executable or proxy evidence) stay ``BLOCKED``.
 
 Non-Steam launchers
     Store clients are checked for presence only; no per-game updater state is
@@ -227,15 +227,18 @@ class ProxyReadiness:
     exe_bits: int | None = None
     known_dlls_usable: bool = False
     issues: tuple[str, ...] = ()
-    static_accepted: bool = False
     code: str = ""  # machine-readable reason from the static evidence
     advisory: bool = False  # missing evidence only; never a positive conflict
 
     @property
     def allows_deployment(self) -> bool:
-        if self.state is ProxyState.RUNTIME_LOADED:
-            return True
-        return self.static_accepted and self.state is ProxyState.NAME_REFERENCE_ONLY
+        """Only a genuine conflict refuses. Static name references are compatibility detail.
+
+        A direct import and its absence are both static observations: a dynamic
+        ``LoadLibrary``, a dependency of another module or another process can load the
+        name either way, so neither form changes eligibility.
+        """
+        return self.state in (ProxyState.RUNTIME_LOADED, ProxyState.NAME_REFERENCE_ONLY)
 
     @property
     def conflict(self) -> bool:
@@ -635,9 +638,8 @@ def assess_proxy(exe: str | os.PathLike[str], proxy: str, *, proxy_file: str | o
                  extra_modules: Sequence[str | os.PathLike[str]] = (), root: str | os.PathLike[str] | None = None,
                  known_dlls: KnownDllsView | KnownDlls | Callable[[], Any] | None = None,
                  winreg: Any = None,
-                 runtime_probe: Callable[[Path, str], RuntimeLoadEvidence | str | None] | None = None,
-                 allow_static_name_reference: bool = False) -> ProxyReadiness:
-    """Conservative proxy-load evidence; static imports are never reported as a runtime load."""
+                 runtime_probe: Callable[[Path, str], RuntimeLoadEvidence | str | None] | None = None) -> ProxyReadiness:
+    """Conservative proxy-load evidence; static imports are diagnostic, never a runtime load."""
     exe_path = Path(os.fspath(exe))
     name = normalize_dll_name(proxy)
     bits: int | None = None
@@ -661,22 +663,19 @@ def assess_proxy(exe: str | os.PathLike[str], proxy: str, *, proxy_file: str | o
             kd, view = _coerce_known_dlls(known_dlls)
         except Exception as e:  # noqa: BLE001 - unreadable evidence is UNKNOWN, not a pass
             return ProxyReadiness(str(proxy), ProxyState.UNKNOWN,
-                                  f"known-DLL evidence could not be read ({e})", exe_bits=bits,
-                                  static_accepted=bool(allow_static_name_reference))
+                                  f"known-DLL evidence could not be read ({e})", exe_bits=bits)
     if view is not None and bits is not None and view.bits != bits:
         return ProxyReadiness(str(proxy), ProxyState.UNKNOWN,
                               f"known-DLL evidence was read for a {view.bits}-bit target but the "
                               f"executable is {bits}-bit", exe_bits=bits,
-                              known_dlls_usable=kd.usable,
-                              static_accepted=bool(allow_static_name_reference))
+                              known_dlls_usable=kd.usable)
 
     try:
         evidence = assess_proxy_load(exe_path, proxy, extra_modules, known_dlls=kd, root=root,
                                      proxy_file=proxy_file)
     except Exception as e:  # noqa: BLE001 - hostile input must never look like a pass
         return ProxyReadiness(str(proxy), ProxyState.UNKNOWN, f"proxy assessment failed ({e})",
-                              exe_bits=bits, known_dlls_usable=kd.usable,
-                              static_accepted=bool(allow_static_name_reference))
+                              exe_bits=bits, known_dlls_usable=kd.usable)
 
     runtime, runtime_detail, runtime_issue = _runtime_load(runtime_probe, exe_path, name, root)
     issues = list(evidence.issues)
@@ -715,7 +714,6 @@ def assess_proxy(exe: str | os.PathLike[str], proxy: str, *, proxy_file: str | o
         exe_bits=evidence.exe_bits if evidence.exe_bits is not None else bits,
         known_dlls_usable=kd.usable,
         issues=tuple(issues),
-        static_accepted=bool(allow_static_name_reference),
         code=evidence.code,
         advisory=evidence.advisory,
     )

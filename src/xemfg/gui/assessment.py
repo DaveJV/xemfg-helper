@@ -226,16 +226,16 @@ def failed_check(error: str) -> Issue:
 
 
 def readiness(game, compat: Compatibility, *, mode: str, live: tuple[Issue, ...] = (),
-              technical: tuple[str, ...] = (), notices: tuple[str, ...] = ()) -> Readiness:
+              technical: tuple[str, ...] = ()) -> Readiness:
     """`mode`: "live" (checks ran now), "apply" (checks run on apply) or "locked" (no writes here).
 
-    `notices` are non-blocking warnings from the live checks (for example a loader the executable
-    does not import directly); they make the result CAUTION, never BLOCKED.
+    Only genuine setup warnings (for example another mod owning the loader name) come from the
+    compatibility evidence. Static loader-import observations stay in `technical`, for the details
+    dialog only, so they never turn the result CAUTION or appear as a user-facing warning.
     """
     blockers = tuple(Issue(i.text, i.next_step) for i in compat.evidence if i.kind == BLOCKER)
     warnings = tuple(Issue(i.text, i.next_step, WARNING) for i in compat.evidence
                      if i.kind == WARNING and i.affects_setup)
-    warnings += tuple(Issue(n, "", WARNING) for n in notices)
 
     def result(state: str, headline: str, issues) -> Readiness:
         return Readiness(state, headline, tuple(issues), tuple(technical))

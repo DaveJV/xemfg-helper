@@ -23,8 +23,9 @@ Verdicts are conservative and never claim a runtime load:
 
 A ``blocked`` verdict is positive evidence that a proxy cannot be used. An ``unknown`` verdict is
 missing evidence, not a conflict: ``advisory`` marks the cases where nothing seen says the proxy
-would fail to load, so deployment policy may proceed with a warning. Unreadable executable or
-proxy files stay non-advisory because they say nothing about the game's own code.
+would fail to load, so deployment policy may proceed and the evidence is kept as diagnostic detail,
+never a user-facing warning. Unreadable executable or proxy files stay non-advisory because they
+say nothing about the game's own code.
 
 ``loads`` is reserved for runtime evidence and is never produced here.
 

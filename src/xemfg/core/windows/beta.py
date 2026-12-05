@@ -20,7 +20,7 @@ class BetaReview:
     blockers: tuple[str, ...]
     estimate: str = "Static proxy name references are compatibility estimates, not runtime loading proof."
     production_locked: bool = True
-    warnings: tuple[str, ...] = ()  # e.g. no direct loader import; never disables Apply
+    diagnostics: tuple[str, ...] = ()  # optional loader detail; never a blocker or a user-facing warning
 
 
 class WindowsProductionAdapter:
@@ -183,13 +183,13 @@ class WindowsProductionAdapter:
         launcher = (assess_steam_app(steam, game.appid) if origin == "steam" else
                     assess_launcher(origin, snapshot=snapshot))
         estimates = tuple(assess_proxy(game.exe, name, proxy_file=payload,
-                         known_dlls=self.known_for(game.exe), allow_static_name_reference=True)
+                         known_dlls=self.known_for(game.exe))
                          for name, payload in ((p if isinstance(p, tuple) else (p, None)) for p in proxies))
         evidence = deployment_ready(process, launcher, estimates)
         blocks = ([openfg] if openfg else []) + [b for b in evidence.blocks if not b.startswith("proxy ")]
         blocks += [f"proxy {p.proxy}: {p.state.value} ({p.reason})"
                    for p in evidence.proxies if p.conflict]
-        warnings = tuple(evidence.advisory_notes)
+        diagnostics = tuple(evidence.advisory_notes)
         from .deploy import LAUNCHER_CLIENTS
         clients = ({"steam.exe", "steamwebhelper.exe"} if origin == "steam" else
                    {n.casefold() for n in LAUNCHER_CLIENTS.get(origin, ())})
@@ -198,7 +198,7 @@ class WindowsProductionAdapter:
         elif any(p.name.casefold() in clients for p in snapshot.processes):
             blocks.append("Close the game and launchers; no client will be terminated automatically.")
         return BetaReview(evidence, tuple(blocks), production_locked=not self.authorized(),
-                          warnings=warnings)
+                          diagnostics=diagnostics)
 
     def evidence_blocks(self, game, *, restore=False):
         review = self.assess(game, restore=restore)

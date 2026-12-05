@@ -43,9 +43,9 @@ declared `after` targets, the journal folder):
   launcher and no Steam;
 - each proxy deployment: `assess_proxy_load` with KnownDLLs evidence and the proxy file's
   bitness; a definite conflict (`blocked`, unreadable payload or unknown architecture) refuses,
-  while missing direct-import evidence is a warning and proceeds; a foreign proxy is never
-  overwritten, and an existing OpenFG runtime or plugin refuses every change except restore
-  (including adoption and automatic import), rechecked before each write;
+  while static loader-import evidence is optional diagnostic detail and proceeds; a foreign proxy
+  is never overwritten, and an existing OpenFG runtime or plugin refuses every change except
+  restore (including adoption and automatic import), rechecked before each write;
 - `WriteGuard` per target, with every reason kept (reparse points on all ancestors, aliases via
   final path, hard links, read-only, SYSTEM, in-use, access, protected locations);
 - a bind-time fingerprint of every replaced, deleted or copied-from file, so INI ownership and
@@ -74,10 +74,11 @@ exercises it on `tmp_path` fixtures only.
   reparse points, verify identity, write through that handle) or a lock/sharing strategy.
 - **Path length**: targets and the journal allowance are refused at or above `MAX_PATH`.
   Long-path (`\\?\`) support for copies, journals and the DLL store is not implemented.
-- **Runtime proxy loading**: a static or delay import is evidence of a name reference only.
-  Deployment proceeds with a warning when no direct import is found, because a dynamic
-  `LoadLibrary`, a dependency of another module or another process can still load the name.
-  Implicit KnownDLLs, `SetDefaultDllDirectories` and redirection remain unmodelled.
+- **Runtime proxy loading**: a static or delay import is evidence of a name reference only,
+  and static loader-import evidence (present or absent) is optional diagnostic detail that
+  never decides eligibility or appears as a user-facing warning. A dynamic `LoadLibrary`, a
+  dependency of another module or another process can still load the name. Implicit
+  KnownDLLs, `SetDefaultDllDirectories` and redirection remain unmodelled.
 - **Production evidence sources**: real `Win32ProcessSource` snapshots usually contain
   unreadable processes; the strict suspect policy may refuse often. A production Steam/KnownDLLs
   binding (`locate_steam`, `read_known_dlls`) and registry view handling need their own review.

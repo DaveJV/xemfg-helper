@@ -48,13 +48,15 @@ def apply(qtbot, window, answer=True):
     return prompts
 
 
-def test_a_loader_the_exe_does_not_import_is_a_warning_and_still_installs(nat, tmp_path, ui_window, qtbot):
-    """Parity with the terminal UI: a name the executable does not import directly can still load
-    dynamically or as a dependency of another module, so it never refuses the install."""
+def test_a_loader_the_exe_does_not_import_is_diagnostic_and_still_installs(nat, tmp_path, ui_window, qtbot):
+    """A name the executable does not import directly is compatibility detail only: it neither
+    decides eligibility nor appears as a user-facing warning, because the name can still load
+    dynamically or as a dependency of another module."""
     window, game, fetcher = production_window(nat, tmp_path, ui_window, exe=NO_LOADER_IMPORT)
     setup = window.state.selected.setup
-    assert setup.state == CAUTION and not window.state.selected.setup_blocked
-    assert EXACT in setup.headline
+    assert setup.state == REVIEW and not window.state.selected.setup_blocked
+    assert EXACT not in setup.headline
+    assert not any(EXACT in issue.text for issue in setup.issues)
     assert any("Loader check:" in line and EXACT in line for line in setup.technical)
     assert window.config.apply.isEnabled()
     assert window.config.note.text() != BLOCKED_NOTE
@@ -72,8 +74,9 @@ def test_an_engine_dll_import_is_still_not_loader_evidence(nat, tmp_path, ui_win
                                               exe=make_pe(imports=("kernel32.dll", "engine.dll")))
     setup = window.state.selected.setup
     # Only the executable's own imports count as evidence; the engine DLL's import is not a
-    # direct reference. That stays a warning and does not refuse an otherwise safe install.
-    assert setup.state == CAUTION and EXACT in setup.headline
+    # direct reference. That stays diagnostic detail and does not refuse an otherwise safe install.
+    assert setup.state == REVIEW and EXACT not in setup.headline
+    assert any(EXACT in line for line in setup.technical)
     assert window.config.apply.isEnabled()
     assert apply(qtbot, window)
     assert (game.exe.parent / "dxgi.dll").is_file()
@@ -120,7 +123,8 @@ def test_a_taken_default_name_is_not_blocked_while_a_free_name_loads(nat, tmp_pa
                                         files={**TIER_FILES["native"], "dxgi.dll": RESHADE_DLL},
                                         exe=make_pe(imports=("kernel32.dll", "dxgi.dll", "winmm.dll")))
     setup = window.state.selected.setup
-    assert setup.state == CAUTION, setup.technical  # the conflict is a warning, not a blocker
+    assert setup.state == CAUTION, setup.technical  # the ownership conflict is a warning, not a blocker
+    assert any("already used by" in issue.text for issue in setup.issues)  # ownership stays user-facing
     assert window.config.apply.isEnabled()  # warnings never disable Apply
     assert window.config.note.text() != BLOCKED_NOTE
 

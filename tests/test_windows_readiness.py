@@ -386,14 +386,15 @@ def test_known_dll_is_blocked_before_reading_the_executable(tmp_path):
     assert result.code == "known-dll" and result.conflict and not result.advisory
 
 
-def test_static_import_is_name_reference_only_by_default(tmp_path):
+def test_static_import_is_name_reference_only_and_never_runtime_proof(tmp_path):
     exe = write(tmp_path / "g.exe", make_pe(["winmm.dll"]))
     result = R.assess_proxy(exe, "winmm", known_dlls=KD)
     assert result.state is R.ProxyState.NAME_REFERENCE_ONLY
     assert result.static_name_reference and not result.runtime_load
-    assert not result.allows_deployment
-    allowed = R.assess_proxy(exe, "winmm", known_dlls=KD, allow_static_name_reference=True)
-    assert allowed.allows_deployment and not allowed.runtime_load
+    # A direct import is diagnostic detail, not an eligibility gate: the name can still be
+    # loaded dynamically or by a dependency, so the absence or presence of the import never
+    # decides whether the install may proceed.
+    assert result.allows_deployment and not result.conflict
 
 
 def test_delay_import_is_reported_as_name_reference(tmp_path):
@@ -570,8 +571,8 @@ def _stable() -> R.LauncherReadiness:
     return R.LauncherReadiness(R.LauncherState.STABLE, "epic", "idle affirmed")
 
 
-def _proxy(state: R.ProxyState, *, static_accepted: bool = False) -> R.ProxyReadiness:
-    return R.ProxyReadiness("winmm.dll", state, "test", static_accepted=static_accepted)
+def _proxy(state: R.ProxyState) -> R.ProxyReadiness:
+    return R.ProxyReadiness("winmm.dll", state, "test")
 
 
 def test_summary_allows_only_when_every_domain_affirms():
@@ -579,9 +580,9 @@ def test_summary_allows_only_when_every_domain_affirms():
     assert ready.allowed and ready.blocks == ()
 
 
-def test_summary_blocks_name_reference_and_missing_evidence():
-    blocked = R.deployment_ready(_not_running(), _stable(), [_proxy(R.ProxyState.NAME_REFERENCE_ONLY)])
-    assert not blocked.allowed and any("name_reference_only" in b for b in blocked.blocks)
+def test_summary_ignores_static_name_reference_and_blocks_missing_evidence():
+    reference = R.deployment_ready(_not_running(), _stable(), [_proxy(R.ProxyState.NAME_REFERENCE_ONLY)])
+    assert reference.allowed and reference.blocks == ()
     missing = R.deployment_ready(None, None)
     assert not missing.allowed and len(missing.blocks) == 2
 

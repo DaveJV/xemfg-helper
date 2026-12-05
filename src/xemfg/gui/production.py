@@ -82,7 +82,7 @@ def readiness_probe(ctx):
         def review(self, game):
             found = self.assess(game, loader_candidates(self.ctx, game) if game.exe else ())
             if any(p.allows_deployment or p.advisory for p in found.readiness.proxies):
-                # apply offers the free names, and missing direct-import evidence is a warning
+                # apply offers the free names; static loader-import evidence is diagnostic only
                 found = replace(found, blockers=tuple(b for b in found.blockers if not b.startswith("proxy ")))
             return found
 
@@ -92,7 +92,7 @@ def readiness_probe(ctx):
 
 def setup_status(game, compatibility, write_enabled: bool, probe):
     """Whether this game's setup can be previewed now, with the backend's own blockers when known."""
-    live, technical, notices = (), (), ()
+    live, technical = (), ()
     if not write_enabled:
         mode = "locked"
     elif probe is None:
@@ -104,14 +104,12 @@ def setup_status(game, compatibility, write_enabled: bool, probe):
             live = assessment.live_issues(review, str(getattr(game.source, "value", game.source)))
             process = review.readiness.process
             technical = (*(f"Safety check: {b}" for b in review.blockers),
-                         *(f"Loader check: {w}" for w in review.warnings),
+                         *(f"Loader check: {d}" for d in review.diagnostics),
                          *((f"Process check: {process.reason}",) if process is not None else ()))
-            notices = tuple(review.warnings)
         except Exception as exc:  # uncertain evidence is never shown as clear
             live = (assessment.failed_check(str(exc)),)
             technical = (f"Safety check failed: {type(exc).__name__}: {exc}",)
-    return assessment.readiness(game, compatibility, mode=mode, live=live, technical=technical,
-                                notices=notices)
+    return assessment.readiness(game, compatibility, mode=mode, live=live, technical=technical)
 
 
 def input_options(report, ready: bool) -> tuple[ChoiceOption, ...]:
@@ -645,7 +643,7 @@ def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):
         from ..core.windows.beta import WindowsProductionAdapter
         try:
             review = WindowsProductionAdapter(ctx).assess(game, (ctx.config.default_proxy,))
-            status = replace(status, detail="\n".join((*review.blockers, *review.warnings, review.estimate)))
+            status = replace(status, detail="\n".join((*review.blockers, *review.diagnostics, review.estimate)))
         except Exception as exc:
             status = replace(status, detail=f"Windows readiness unknown: {exc}; writes locked.")
     if not game.exe or not report.tier.value in ("native-fg", "upscaler"):

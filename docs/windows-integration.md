@@ -40,9 +40,11 @@ Bind each proxy target to `assess_proxy_load` and KnownDLLs evidence; a static o
 delay import is evidence of a name reference, never proof of runtime loading.
 A definite conflict (invalid or API-set name, KnownDLL, bitness or payload mismatch,
 foreign ownership, or an existing OpenFG runtime or plugin) must refuse deployment;
-absence of a direct import is missing evidence and a warning, not a conflict. The same
-applies to a statically referenced name with redirection, or a name reference whose
-KnownDLLs list cannot be read: both are advisory, not proved collisions. Unknown
+static loader-import evidence never decides eligibility. A direct import and its absence
+are optional diagnostic detail, not a conflict and not a user-facing warning: a dynamic
+`LoadLibrary`, a dependency of another module or another process can load the name either
+way. The same applies to a statically referenced name with redirection, or a name reference
+whose KnownDLLs list cannot be read: both are advisory, not proved collisions. Unknown
 architecture and unreadable executable or proxy evidence must refuse deployment.
 Define the transaction/revalidation boundary and race handling before changing the
 native interlock. Do not infer permission from a successful read-only scan.
