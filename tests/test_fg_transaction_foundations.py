@@ -442,7 +442,9 @@ def test_staged_backup_symlink_is_rejected_at_staging(env, tmp_path):
     with pytest.raises(PlanError, match="symlink"):
         plan.stage_state(state, env["exe"], snapshot=source)
 
-    assert backup.is_symlink() and backup.readlink() == target
+    # Windows returns the reparse target with an extended-length prefix
+    # (\\?\C:\...); compare resolved paths so the check is portable.
+    assert backup.is_symlink() and backup.resolve() == target.resolve()
     assert not target.exists()
 
 

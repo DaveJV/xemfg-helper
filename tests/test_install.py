@@ -21,7 +21,13 @@ def snapshot(root):
     return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def test_install_faugus_native_fg(env, tmp_path):
+def test_install_faugus_native_fg(env, tmp_path, monkeypatch):
+    from xemfg.core.display import Display
+
+    # The default target follows the configured display (95% of 180 Hz = 171).
+    # Pin it so a 60 Hz headless host does not turn this into 57 and the test
+    # keeps checking the Faugus install rather than the host's screen.
+    monkeypatch.setattr("xemfg.core.display.displays", lambda: (Display("Test", 180, None, primary=True),))
     world, m, f = env
     root = world.faugus_game("ff16", "FINAL FANTASY XVI", tmp_path / "FF16", TIER_FILES["native"],
                              launch_arguments='PROTON_DISABLE_NVAPI=1\nWINEDLLOVERRIDES="dinput8=n,b"')
