@@ -1070,6 +1070,7 @@ class XemfgApp(App):
     @work(thread=True, exclusive=True, group="op")
     def update_all(self) -> None:
         from ..core.ops.check import refresh
+        from ..core.ops.common import openfg_conflict
         from ..core.ops.components import plan_update
 
         try:
@@ -1083,6 +1084,11 @@ class XemfgApp(App):
         for e in self.ctx.registry.active():
             g = self.ctx.library().by_key(e.key)
             if g is None:
+                continue
+            conflict = openfg_conflict(g)
+            if conflict:
+                notes.append(f"{e.title}: OpenFG is installed ({', '.join(conflict)}); "
+                             "component update not offered while it is present")
                 continue
             try:
                 up = plan_update(self.ctx, g, gpu_choice=picked)

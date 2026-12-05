@@ -60,3 +60,15 @@ def require_exe(game: Game) -> Path:
     if game.exe is None:
         raise OpError(f"{game.title}: no game exe found ({game.exe_reason})")
     return game.exe.parent
+
+
+def openfg_conflict(game: Game) -> tuple[str, ...]:
+    """Files proving a separate OpenFG setup occupies this game folder (empty when none).
+
+    A managed game can gain such a setup after installation. Its ownership record and
+    Restore stay, but a component update would replace another frame-generation runtime,
+    which the write gates refuse.
+    """
+    from ..compat import openfg_evidence
+
+    return openfg_evidence(game.exe.parent) if game.exe is not None else ()

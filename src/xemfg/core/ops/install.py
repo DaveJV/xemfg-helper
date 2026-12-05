@@ -8,7 +8,7 @@ from ..gpu import GpuChoice
 from ..models import Game, Tier
 from ..plan import Plan, RollbackError
 from . import apply
-from .common import OpError
+from .common import OpError, openfg_conflict
 from .run import (approval_matches, confirm_launcher_shutdown, execute_plans, launch_approval, run_plan,
                   run_plans)
 from .uninstall import build_uninstall
@@ -105,6 +105,13 @@ def update_batch(ctx: Context, games: list[Game], only=None, to=None, allow_unve
     ups: list[tuple[int, components.UpdatePlan]] = []
     out: dict[int, Result] = {}
     for i, game in enumerate(games):
+        conflict = openfg_conflict(game)
+        if conflict:
+            # The record and Restore stay; a component update is not offered or counted while
+            # another frame-generation runtime occupies the folder.
+            out[i] = Result(game, True, f"OpenFG is installed ({', '.join(conflict)}); "
+                                        "component update not offered while it is present")
+            continue
         try:
             ups.append((i, components.plan_update(ctx, game, only, to, allow_unverified, dry_run,
                                                   gpu_choice=picked)))

@@ -15,7 +15,7 @@ from ..migrate import describe_fsr4
 from ..models import Game
 from ..state import GameState
 from . import apply
-from .common import OpError
+from .common import OpError, openfg_conflict
 from .run import run_plan
 
 UPDATABLE = (*FILE_COMPONENTS, "cyboman", "fsr4")  # fsr4: a newer official DLL of the same kind
@@ -82,6 +82,9 @@ def plan_update(ctx: Context, game: Game, only: list[str] | None = None, to: dic
                 allow_unverified: bool = False, dry_run: bool = False, mode: str = "update",
                 gpu_choice: GpuChoice | None = None) -> UpdatePlan:
     """Move components to the newest versions (or to `to`). Pinned components stay unless named in `to`."""
+    if mode == "update" and (conflict := openfg_conflict(game)):
+        raise OpError(f"{game.title}: OpenFG is installed ({', '.join(conflict)}); component updates are "
+                      "not offered while it is present (Restore removes only XeMFG's own files)")
     st = _state(ctx, game)
     cur = current_versions(ctx, st)
     newest = ctx.manifest.newest()

@@ -176,6 +176,45 @@ def test_openfg_conflicted_managed_game_is_not_offered_or_counted(world, tmp_pat
     assert world.paths.registry_file.read_bytes() == registry_before
 
 
+def test_openfg_conflicted_game_is_not_outdated_or_eligible_for_batch_update(world, tmp_path):
+    """Health and a batch update treat a late OpenFG setup as a conflict, not an available update."""
+    import pytest
+
+    from xemfg.core.ops import health
+    from xemfg.core.ops.common import OpError
+
+    world.faugus_game("h", "Other", tmp_path / "H", TIER_FILES["native"])
+    root, key = installed_world(world, tmp_path)
+    _m, fetcher = setup_sets(world)
+    ui = ScriptedUI(answer=False)
+    ctx = make_ctx(world, fetcher, ui=ui)
+    assert install_ops.install(ctx, ctx.resolve("Other"), apply.Request(fsr4="cyboman:exact-l"),
+                               yes=True).ok
+    ctx.manifest.current = "t2"
+    ctx.manifest.set_latest_from("t2")
+    entry = ctx.registry.get(key)
+    assert health.check_entry(ctx, entry).status == "outdated"
+
+    state_before = (root / ".xemfg/state.json").read_bytes()
+    registry_before = world.paths.registry_file.read_bytes()
+    (root / "OpenFgRuntime.dll").write_bytes(b"MZ OpenFG runtime")
+    game = ctx.resolve("Game")
+
+    report = health.check_entry(ctx, entry)
+    assert report.status == "ok"  # list, status, doctor and the TUI banner stay quiet
+    assert not any(f.fix.startswith("xemfg update") for f in report.findings)
+    assert any("OpenFG is installed" in f.message for f in report.findings)
+    with pytest.raises(OpError, match="OpenFG"):
+        components.plan_update(ctx, game)
+
+    results = install_ops.update_batch(ctx, [game, ctx.resolve("Other")])
+    assert ui.confirms == ["Update 1 install(s)?"]  # only the eligible game is counted
+    assert results[0].ok and "not offered" in results[0].message
+    assert not results[1].ok  # the scripted answer declined the eligible game
+    assert (root / ".xemfg/state.json").read_bytes() == state_before
+    assert world.paths.registry_file.read_bytes() == registry_before
+
+
 def test_updates_section_offers_only_explicit_component_updates(qtbot):
     import pytest
 

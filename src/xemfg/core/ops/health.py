@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .. import ini as ini_mod
 from .. import launchopts as lo
+from ..compat import openfg_evidence
 from ..context import Context
 from ..fginput import normalize_input
 from ..fsutil import sha256_or_none
@@ -64,6 +65,9 @@ def check_entry(ctx: Context, e: Entry) -> Health:
     game = ctx.library().by_key(e.key)
     h.game = game
     osh = ctx.manifest.optiscaler_hashes()
+    # A separate OpenFG setup added after installation blocks every component write, so it
+    # must not be reported as an update offer either.
+    openfg = openfg_evidence(exe_dir)
 
     # files
     for rel, mf in sorted(st.files.items()):
@@ -151,12 +155,21 @@ def check_entry(ctx: Context, e: Entry) -> Health:
 
         r, unverified = rows(ctx, st)
         stale = [f"{x.component} {x.installed} -> {x.newest}" for x in r if x.status == "update"]
-        if stale:
+        if stale and not openfg:
             h.add("outdated", "newer: " + "; ".join(stale), f"xemfg update {_q(e)}")
+        elif stale:
+            h.add("info", "OpenFG is installed (" + ", ".join(openfg) + "); component updates are "
+                          "not offered while it is present (newer: " + "; ".join(stale) + ")",
+                  "remove or rename OpenFG, then xemfg check")
         for why in unverified:
             h.add("info", f"unverified combination: {why}")
     elif e.set != ctx.manifest.current:
-        h.add("outdated", f"on {e.set}, current is {ctx.manifest.current}", f"xemfg update {_q(e)}")
+        if openfg:
+            h.add("info", f"on {e.set}, current is {ctx.manifest.current}; OpenFG is installed "
+                          f"({', '.join(openfg)}), so a component update is not offered while it is present",
+                  "remove or rename OpenFG, then xemfg check")
+        else:
+            h.add("outdated", f"on {e.set}, current is {ctx.manifest.current}", f"xemfg update {_q(e)}")
     return h
 
 
