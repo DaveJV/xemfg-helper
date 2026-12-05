@@ -15,6 +15,7 @@ from .. import launchopts as lo
 from ..backends import get_backend
 from ..backends.base import Options
 from ..backends.xemfg import UPSCALER_DLL
+from ..compat import openfg_evidence
 from ..context import Context
 from ..fsutil import sha256_or_none
 from ..models import Game
@@ -48,6 +49,11 @@ def build_adopt(ctx: Context, game: Game, *, automatic: bool = False) -> Plan:
     state_snapshot = FileSnapshot.capture(GameState.path(exe_dir))
     if state_snapshot.present or ctx.state(exe_dir):
         raise OpError(f"{game.title} is already managed by xemfg")
+    if getattr(getattr(ctx, "host", None), "name", "") == "windows":
+        openfg = openfg_evidence(exe_dir)
+        if openfg:
+            raise OpError(f"{game.title}: OpenFG is installed ({', '.join(openfg)}); XeMFG Helper does not "
+                          "adopt a folder holding another frame-generation setup")
     u = inspect_unmanaged(ctx, game)
     if u is None:
         raise OpError(f"{game.title}: no OptiScaler found to adopt")

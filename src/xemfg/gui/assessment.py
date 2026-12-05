@@ -82,6 +82,10 @@ def facts(game, report, *, managed: bool = False, manual_xemfg: bool = False,
     if report.anti_cheat:
         add(BLOCKER, f"Anti-cheat detected: {', '.join(report.anti_cheat)}.",
             "This window does not set up games that use anti-cheat.")
+    if getattr(report, "openfg", ()):
+        add(BLOCKER, f"OpenFG is installed in this game folder ({', '.join(report.openfg)}).",
+            "XeMFG Helper does not replace another frame-generation setup. Remove or rename "
+            "OpenFG, then select Scan again.")
     if game.exe is None:
         if game.exe_candidates:
             add(BLOCKER, "Several files could start this game, and none is chosen.",
@@ -210,8 +214,8 @@ def live_issues(review, source: str) -> tuple[Issue, ...]:
             out.append(Issue("Could not confirm that the launcher is closed.", "Close it, then select Scan."))
     if any(b.startswith("proxy ") for b in blockers):
         out.append(Issue("The game may not load the chosen loader file.",
-                         "Details has the exact reason. Another default loader in Settings helps only if "
-                         "the game's .exe imports that name."))
+                         "Details has the exact reason. Choose another default loader in Settings, "
+                         "then select Scan."))
     if not out and blockers:  # never drop a blocker this module does not recognise
         out.extend(Issue(b) for b in blockers)
     return tuple(out)
@@ -222,11 +226,16 @@ def failed_check(error: str) -> Issue:
 
 
 def readiness(game, compat: Compatibility, *, mode: str, live: tuple[Issue, ...] = (),
-              technical: tuple[str, ...] = ()) -> Readiness:
-    """`mode`: "live" (checks ran now), "apply" (checks run on apply) or "locked" (no writes here)."""
+              technical: tuple[str, ...] = (), notices: tuple[str, ...] = ()) -> Readiness:
+    """`mode`: "live" (checks ran now), "apply" (checks run on apply) or "locked" (no writes here).
+
+    `notices` are non-blocking warnings from the live checks (for example a loader the executable
+    does not import directly); they make the result CAUTION, never BLOCKED.
+    """
     blockers = tuple(Issue(i.text, i.next_step) for i in compat.evidence if i.kind == BLOCKER)
     warnings = tuple(Issue(i.text, i.next_step, WARNING) for i in compat.evidence
                      if i.kind == WARNING and i.affects_setup)
+    warnings += tuple(Issue(n, "", WARNING) for n in notices)
 
     def result(state: str, headline: str, issues) -> Readiness:
         return Readiness(state, headline, tuple(issues), tuple(technical))
@@ -235,9 +244,9 @@ def readiness(game, compat: Compatibility, *, mode: str, live: tuple[Issue, ...]
         headline = blockers[0].text if blockers else "Choose which executable starts this game."
         return result(CHOOSE, headline, blockers + warnings)
     if not compat.ready or blockers:
-        anti_cheat = any(i.text.startswith("Anti-cheat") for i in blockers)
+        hard_conflict = any(i.text.startswith(("Anti-cheat", "OpenFG")) for i in blockers)
         headline = blockers[0].text if blockers else f"{compat.summary}."
-        return result(BLOCKED if anti_cheat else UNSUPPORTED, headline, blockers + warnings)
+        return result(BLOCKED if hard_conflict else UNSUPPORTED, headline, blockers + warnings)
     if live:
         return result(BLOCKED, live[0].text, tuple(live) + warnings)
     if mode == "locked":

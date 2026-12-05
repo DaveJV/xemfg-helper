@@ -139,7 +139,7 @@ def review(blockers=(), process="not_running", launcher="not_applicable"):
     def domain(state, allowed):
         return SimpleNamespace(state=SimpleNamespace(value=state), allows_deployment=state in allowed, reason=state)
 
-    return SimpleNamespace(blockers=tuple(blockers), readiness=SimpleNamespace(
+    return SimpleNamespace(blockers=tuple(blockers), warnings=(), readiness=SimpleNamespace(
         process=domain(process, ("not_running",)), launcher=domain(launcher, ("not_applicable", "stable"))))
 
 

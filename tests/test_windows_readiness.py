@@ -383,6 +383,7 @@ def test_known_dll_is_blocked_before_reading_the_executable(tmp_path):
     result = R.assess_proxy(tmp_path / "missing.exe", "KERNEL32", known_dlls=KD)
     assert result.state is R.ProxyState.BLOCKED and result.known_dll
     assert not result.runtime_load and not result.allows_deployment
+    assert result.code == "known-dll" and result.conflict and not result.advisory
 
 
 def test_static_import_is_name_reference_only_by_default(tmp_path):
@@ -406,6 +407,16 @@ def test_not_imported_is_unknown_never_safe(tmp_path):
     exe = write(tmp_path / "g.exe", make_pe(["kernel32.dll"]))
     result = R.assess_proxy(exe, "winmm", known_dlls=KD)
     assert result.state is R.ProxyState.UNKNOWN and not result.allows_deployment
+    # Missing direct-import evidence is advisory, not a positive conflict: a dynamic LoadLibrary or
+    # a dependency of another module can still load the name.
+    assert result.advisory and result.code == "no-name-reference" and not result.conflict
+
+
+def test_advisory_evidence_does_not_block_deployment_policy():
+    advisory = R.ProxyReadiness("winmm.dll", R.ProxyState.UNKNOWN, "not imported directly", advisory=True)
+    summary = R.deployment_ready(_not_running(), _stable(), [advisory])
+    assert summary.allowed and summary.blocks == ()
+    assert summary.advisory_notes and "not imported directly" in summary.advisory_notes[0]
 
 
 def test_proxy_bitness_mismatch_is_blocked(tmp_path):
@@ -420,6 +431,7 @@ def test_redirection_evidence_is_unknown(tmp_path):
     (tmp_path / "g.exe.local").mkdir()
     result = R.assess_proxy(exe, "winmm", known_dlls=KD)
     assert result.state is R.ProxyState.UNKNOWN and result.redirection
+    assert result.advisory and result.code == "redirection" and not result.conflict
 
 
 def test_runtime_probe_inside_the_game_folder_is_affirmative(tmp_path):
@@ -468,6 +480,13 @@ def test_unreadable_knowndlls_turns_a_static_import_into_unknown(tmp_path):
     reg = FakeWinreg({}, denied={R.KNOWN_DLLS_KEY})
     result = R.assess_proxy(exe, "winmm", winreg=reg)
     assert result.state is R.ProxyState.UNKNOWN and not result.known_dlls_usable
+    assert result.advisory and result.code == "known-dlls-unreadable"
+
+
+def test_unreadable_executable_evidence_stays_a_conflict(tmp_path):
+    result = R.assess_proxy(tmp_path / "missing.exe", "winmm", known_dlls=KD)
+    assert result.state is R.ProxyState.UNKNOWN
+    assert result.code == "unreadable-executable" and result.conflict and not result.advisory
 
 
 def test_knowndlls_view_for_the_wrong_bitness_is_refused(tmp_path):

@@ -20,6 +20,7 @@ class BetaReview:
     blockers: tuple[str, ...]
     estimate: str = "Static proxy name references are compatibility estimates, not runtime loading proof."
     production_locked: bool = True
+    warnings: tuple[str, ...] = ()  # e.g. no direct loader import; never disables Apply
 
 
 class WindowsProductionAdapter:
@@ -167,11 +168,12 @@ class WindowsProductionAdapter:
         return (self.fixture_scope.known_dlls if self.fixture_scope is not None else
                 read_known_dlls_view(parse_pe(exe).bits).known)
 
-    def assess(self, game, proxies=()):
+    def assess(self, game, proxies=(), *, restore=False):
         from .readiness import (assess_game_processes, assess_launcher, assess_steam_app,
                                 assess_proxy, deployment_ready)
         from .steam_locate import locate_steam
         source = self._source()
+        openfg = "" if restore else _openfg_block(game)  # restore only removes xemfg's own files
         snapshot = source.snapshot()
         process = assess_game_processes(source, [game.install_dir], snapshot=snapshot)
         origin = getattr(game.source, "value", game.source)
@@ -184,7 +186,10 @@ class WindowsProductionAdapter:
                          known_dlls=self.known_for(game.exe), allow_static_name_reference=True)
                          for name, payload in ((p if isinstance(p, tuple) else (p, None)) for p in proxies))
         evidence = deployment_ready(process, launcher, estimates)
-        blocks = list(evidence.blocks)
+        blocks = ([openfg] if openfg else []) + [b for b in evidence.blocks if not b.startswith("proxy ")]
+        blocks += [f"proxy {p.proxy}: {p.state.value} ({p.reason})"
+                   for p in evidence.proxies if p.conflict]
+        warnings = tuple(evidence.advisory_notes)
         from .deploy import LAUNCHER_CLIENTS
         clients = ({"steam.exe", "steamwebhelper.exe"} if origin == "steam" else
                    {n.casefold() for n in LAUNCHER_CLIENTS.get(origin, ())})
@@ -192,10 +197,11 @@ class WindowsProductionAdapter:
             blocks.append("Launcher close state is unknown (incomplete process enumeration).")
         elif any(p.name.casefold() in clients for p in snapshot.processes):
             blocks.append("Close the game and launchers; no client will be terminated automatically.")
-        return BetaReview(evidence, tuple(blocks), production_locked=not self.authorized())
+        return BetaReview(evidence, tuple(blocks), production_locked=not self.authorized(),
+                          warnings=warnings)
 
-    def evidence_blocks(self, game):
-        review = self.assess(game)
+    def evidence_blocks(self, game, *, restore=False):
+        review = self.assess(game, restore=restore)
         return [WriteBlock(game.install_dir, "unverifiable", reason) for reason in review.blockers]
 
     def prepare(self, game, request=None, *, restore=False, preview=True):
@@ -208,10 +214,13 @@ class WindowsProductionAdapter:
         def check_loader(name):
             # The verdict the review and the gate reach from the executable alone, so a refusal costs no
             # download. Checks that need the payload still run on the finished plan and in the gate.
+            openfg = _openfg_block(game)
+            if openfg:
+                raise GameWritesBlocked([WriteBlock(game.exe.parent, "openfg-conflict", openfg)])
             if name.casefold() not in loader_names:
                 return
             review = self.assess(game, (name,))
-            if not all(p.allows_deployment for p in review.readiness.proxies):
+            if any(p.conflict for p in review.readiness.proxies):
                 raise GameWritesBlocked([WriteBlock(game.exe.parent / name, "proxy-load",
                                                     "; ".join(review.blockers))])
 
@@ -219,6 +228,10 @@ class WindowsProductionAdapter:
             conflicts = restore_conflicts(self.ctx, game)
             if conflicts:
                 raise ValueError("Restore conflict; backups retained: " + "; ".join(conflicts))
+        else:
+            openfg = _openfg_block(game)
+            if openfg:
+                raise GameWritesBlocked([WriteBlock(game.exe.parent, "openfg-conflict", openfg)])
         plan = (build_uninstall(self.ctx, game, preview=preview) if restore else
                 apply.build(self.ctx, game, request or apply.Request(), dry_run=preview,
                             check_loader=None if preview else check_loader).plan)
@@ -233,13 +246,31 @@ class WindowsProductionAdapter:
         proxies = tuple((o.dest.name, o.src) for o in plan.ops
                         if o.kind == "copy" and o.dest.parent == game.exe.parent and
                         o.dest.name.casefold() in loader_names)
-        return plan, self.assess(game, proxies)
+        return plan, self.assess(game, proxies, restore=restore)
 
     def execute(self, plan):
         if not self.authorized() or self.ctx.host.active_deployment() is not self:
             raise GameWritesBlocked([WriteBlock(plan.base if plan else Path(), "native-windows-disabled",
                                                 "The reviewed plan is not activated")])
         return plan.execute()
+
+
+def _openfg_block(game) -> str:
+    """A positive OpenFG conflict in this game folder, or an empty string.
+
+    OpenFG is a different frame-generation runtime.  Its presence is not missing
+    loader evidence: replacing the OptiScaler files would break that setup, so it
+    refuses rather than warning.
+    """
+    if game is None or getattr(game, "exe", None) is None:
+        return ""
+    from ..compat import openfg_evidence
+
+    found = openfg_evidence(game.exe.parent)
+    if not found:
+        return ""
+    return ("OpenFG is installed in this game folder (" + ", ".join(found) +
+            "); XeMFG Helper will not replace another frame-generation setup.")
 
 
 def restore_conflicts(ctx, game):

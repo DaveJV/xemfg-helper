@@ -21,8 +21,9 @@ inside `Plan.execute`:
    launch-option or launcher changes (always refused natively), anti-cheat, game process
    evidence (only a definite NOT_RUNNING passes), launcher/Steam app state (unknown flags or
    incomplete counters refuse), per-proxy load evidence (KnownDLLs + PE bitness; a static or
-   delay import is evidence of a name reference, never proof of a runtime load; anything
-   ``unknown`` refuses), foreign proxy ownership, per-target `WriteGuard` checks (reparse
+   delay import is evidence of a name reference, never proof of a runtime load; a definite
+   conflict refuses, while mere absence of a direct import is a warning and proceeds), foreign
+   proxy ownership, per-target `WriteGuard` checks (reparse
    points on every ancestor, aliases via final path, hard links, read-only, in-use, access),
    and the bind-time fingerprint of every file the plan read or will replace (INI ownership
    and foreign files are therefore preserved or the plan is stale).
@@ -371,7 +372,7 @@ class NativePlanGate:
         from .beta import WindowsProductionAdapter
         if isinstance(dep, WindowsProductionAdapter):
             try:
-                return dep.evidence_blocks(self.game)
+                return dep.evidence_blocks(self.game, restore=self.kind in RESTORE_KINDS)
             except Exception as exc:
                 return [_block(self._exe_dir() or Path(), "unverifiable", f"live readiness failed: {exc}")]
 
@@ -416,7 +417,9 @@ class NativePlanGate:
                                    known_dlls=dep.known_for(self.game.exe) if hasattr(dep, "known_for") else dep.known_dlls)
             if ev.exe_bits is None and ev.verdict != "blocked":
                 out.append(_block(o.dest, "proxy-load", f"unknown executable architecture: {ev.detail}"))
-            elif ev.verdict != "loaded-by-name":
+            elif ev.verdict != "loaded-by-name" and not ev.advisory:
+                # Missing direct-import evidence is not a conflict: the name can still load through a
+                # dynamic LoadLibrary or as a dependency of another module. Real collisions still block.
                 out.append(_block(o.dest, "proxy-load", f"{ev.verdict}: {ev.detail}"))
             if o.dest.is_file():
                 from ..ops.common import proxy_owner
@@ -428,6 +431,21 @@ class NativePlanGate:
                     out.append(_block(o.dest, "foreign-proxy", f"{o.dest.name} belongs to {owner}; "
                                       "xemfg never overwrites another mod's DLL"))
         return out
+
+    def _openfg_blocks(self, dep: NativeTestDeployment) -> list[WriteBlock]:
+        """Refuse a separate OpenFG setup; it is a conflict, not missing loader evidence."""
+        if self.game is None or self.kind in RESTORE_KINDS or self.game.exe is None:
+            return []
+        from .beta import WindowsProductionAdapter
+        if isinstance(dep, WindowsProductionAdapter):
+            return []  # its live readiness evidence already carries this blocker
+        from ..compat import openfg_evidence
+        found = openfg_evidence(self.game.exe.parent)
+        if not found:
+            return []
+        return [_block(self.game.exe.parent, "openfg-conflict",
+                       f"OpenFG is installed ({', '.join(found)}); xemfg never replaces another "
+                       "frame-generation setup")]
 
     def _anticheat_blocks(self) -> list[WriteBlock]:
         if self.game is None or self.kind in RESTORE_KINDS or self.game.exe is None:
@@ -524,6 +542,7 @@ class NativePlanGate:
         if blocks:
             raise GameWritesBlocked(blocks)
         if self.game is not None:
+            blocks += self._openfg_blocks(dep)
             blocks += self._anticheat_blocks()
             blocks += self._evidence_blocks(dep)
             if blocks:
@@ -541,7 +560,7 @@ class NativePlanGate:
         dep = self._deployment()
         if dep is None:
             raise GameWritesBlocked([_block(o.dest, "native-windows-disabled", NATIVE_WINDOWS_DISABLED)])
-        blocks = dep.scope_blocks([o.dest]) or dep.path_blocks([o.dest])
+        blocks = dep.scope_blocks([o.dest]) or dep.path_blocks([o.dest]) or self._openfg_blocks(dep)
         from .beta import WindowsProductionAdapter
         if not blocks and isinstance(dep, WindowsProductionAdapter) and self.game is not None:
             blocks = self._evidence_blocks(dep)
@@ -566,7 +585,7 @@ class NativePlanGate:
         if dep is None:
             raise GameWritesBlocked([_block(sw.path, "native-windows-disabled", NATIVE_WINDOWS_DISABLED)])
         paths = [sw.path] + ([sw.backup_path] if sw.backup_path is not None else [])
-        blocks = dep.scope_blocks(paths) or dep.path_blocks(paths)
+        blocks = dep.scope_blocks(paths) or dep.path_blocks(paths) or self._openfg_blocks(dep)
         if not blocks and self.game is not None:
             blocks = self._evidence_blocks(dep)
         if blocks:

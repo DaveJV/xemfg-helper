@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 from PySide6.QtCore import Qt
 from xemfg.gui.contracts import (GameEntry, Compatibility, OptiScalerStatus, Readiness,
-                                 Issue, REVIEW, BLOCKED, CAUTION, WARNING)
+                                 Issue, REVIEW, BLOCKED, CAUTION, UNSUPPORTED, WARNING)
 from xemfg.gui.games_table import GamesModel, setup_tooltip_html
 from xemfg.gui.details import GameDetails
 from xemfg.gui.state import SETUP
@@ -87,6 +87,17 @@ def test_managed_update_state_is_unknown_for_an_unestablished_version(monkeypatc
     monkeypatch.setattr(components, "rows", lambda ctx, state: ((Row(),), []))
     assert production._update_state(
         object(), SimpleNamespace(components={"nightly": {"version": "?"}})) == "unknown"
+
+
+def test_unsupported_setup_is_a_hard_block_for_apply(qtbot):
+    """Any scan blocker stops the action, whether the UI calls it Blocked or Unsupported."""
+    game = replace(cases()[0][0], readiness=Readiness(
+        UNSUPPORTED, "A game-folder conflict", (Issue("A game-folder conflict"),)))
+    assert game.setup_blocked
+    detail = GameDetails()
+    qtbot.addWidget(detail)
+    detail.show_game(game)
+    assert "A game-folder conflict" in detail.status_title.text()
 
 
 def test_uninstalled_ready_game_reads_ready_to_install_everywhere_visible(qtbot):

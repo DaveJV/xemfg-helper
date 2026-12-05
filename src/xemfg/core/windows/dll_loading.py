@@ -17,9 +17,14 @@ Verdicts are conservative and never claim a runtime load:
   not proof of loading: ``SetDefaultDllDirectories``/``LoadLibraryEx`` flags, manifests, implicit
   KnownDLLs (dependencies of listed ones, computed at boot) and DLL redirection can still change
   the outcome;
-- ``unknown``: everything else, including "not imported" (a dynamic ``LoadLibrary``, plugins or
-  another process may still load it), unreadable or malformed files, redirection evidence and an
-  unreadable KnownDLLs list.
+- ``unknown``: everything else, including "not imported" (a dynamic ``LoadLibrary``, plugins,
+  another module's dependency or another process may still load it), unreadable or malformed
+  files, redirection evidence and an unreadable KnownDLLs list.
+
+A ``blocked`` verdict is positive evidence that a proxy cannot be used. An ``unknown`` verdict is
+missing evidence, not a conflict: ``advisory`` marks the cases where nothing seen says the proxy
+would fail to load, so deployment policy may proceed with a warning. Unreadable executable or
+proxy files stay non-advisory because they say nothing about the game's own code.
 
 ``loads`` is reserved for runtime evidence and is never produced here.
 
@@ -417,6 +422,11 @@ class ProxyEvidence:
     delay_imported_by: tuple[str, ...] = ()
     exe_bits: int | None = None
     issues: tuple[str, ...] = ()
+    # Machine-readable reason; policy layers must not parse `detail`.
+    code: str = ""  # invalid-name | api-set | known-dll | bitness-mismatch | machine-mismatch |
+    #                unreadable-executable | unreadable-proxy | no-name-reference | redirection |
+    #                known-dlls-unreadable | name-reference
+    advisory: bool = False  # missing evidence only; never a positive conflict
 
     def to_host(self, cls: Callable[..., Any]) -> Any:
         """Build the foundation ``ProxyLoadEvidence`` (passed in so this module need not import it)."""
@@ -463,12 +473,14 @@ def assess_proxy_load(exe: str | os.PathLike[str], proxy: str, extra_modules: Se
     """
     name = normalize_proxy_name(proxy)
     if name is None:
-        return ProxyEvidence(str(proxy), False, verdict="blocked", detail="the proxy name is not a plain DLL file name")
+        return ProxyEvidence(str(proxy), False, verdict="blocked", code="invalid-name",
+                             detail="the proxy name is not a plain DLL file name")
     if name.startswith(("api-ms-win-", "ext-ms-")):
-        return ProxyEvidence(name, False, verdict="blocked", detail="API set names are resolved by the OS, never from the game folder")
+        return ProxyEvidence(name, False, verdict="blocked", code="api-set",
+                             detail="API set names are resolved by the OS, never from the game folder")
     kd = known_dlls() if callable(known_dlls) else (known_dlls if known_dlls is not None else read_known_dlls())
     if kd.is_known(name):
-        return ProxyEvidence(name, True, verdict="blocked",
+        return ProxyEvidence(name, True, verdict="blocked", code="known-dll",
                              detail=f"{name} is a KnownDLL: always loaded from System32, a copy in the game folder is ignored")
     issues: list[str] = []
     if not kd.usable:
@@ -480,7 +492,8 @@ def assess_proxy_load(exe: str | os.PathLike[str], proxy: str, extra_modules: Se
     try:
         exe_pe = parse_pe(exe_path)
     except PeError as e:
-        return ProxyEvidence(name, False, verdict="unknown", detail=f"cannot read the executable's imports: {e}",
+        return ProxyEvidence(name, False, verdict="unknown", code="unreadable-executable",
+                             detail=f"cannot read the executable's imports: {e}",
                              issues=tuple(issues))
     issues += list(exe_pe.issues)
     if exe_pe.managed:
@@ -491,12 +504,15 @@ def assess_proxy_load(exe: str | os.PathLike[str], proxy: str, extra_modules: Se
             pf = parse_pe(proxy_file)
         except PeError as e:
             return ProxyEvidence(name, False, verdict="unknown", exe_bits=exe_pe.bits,
+                                 code="unreadable-proxy",
                                  detail=f"cannot read the proxy file: {e}", issues=tuple(issues))
         if pf.bits != exe_pe.bits:
             return ProxyEvidence(name, False, verdict="blocked", exe_bits=exe_pe.bits, issues=tuple(issues),
+                                 code="bitness-mismatch",
                                  detail=f"the proxy is {pf.bits}-bit but the game executable is {exe_pe.bits}-bit: Windows would refuse to load it")
         if pf.machine != exe_pe.machine:  # e.g. x64 vs arm64: ARM64EC/emulation rules are not modelled
             return ProxyEvidence(name, False, verdict="unknown", exe_bits=exe_pe.bits, issues=tuple(issues),
+                                 code="machine-mismatch",
                                  detail=f"proxy machine {pf.machine_name} differs from executable {exe_pe.machine_name}; "
                                         "cross-architecture loading is not modelled")
 
@@ -531,13 +547,17 @@ def assess_proxy_load(exe: str | os.PathLike[str], proxy: str, extra_modules: Se
         why = "no static or delay import of it was found"
         if not exe_pe.complete:
             why += " (but the import tables were malformed or incomplete)"
-        return ProxyEvidence(name, verdict="unknown", detail=why + "; a dynamic LoadLibrary or another process could still load it", **common)
+        return ProxyEvidence(name, verdict="unknown", code="no-name-reference", advisory=True,
+                             detail=why + "; a dynamic LoadLibrary, a dependency of another module or another "
+                                    "process could still load it", **common)
     how = "static import" if static else "delay-load import"
     if redirect:
-        return ProxyEvidence(name, verdict="unknown", detail=f"{how} found but DLL redirection evidence exists ({', '.join(redirect)})", **common)
+        return ProxyEvidence(name, verdict="unknown", code="redirection", advisory=True,
+                             detail=f"{how} found but DLL redirection evidence exists ({', '.join(redirect)})", **common)
     if not kd.usable:
-        return ProxyEvidence(name, verdict="unknown", detail=f"{how} found but the KnownDLLs list could not be read", **common)
-    return ProxyEvidence(name, verdict="loaded-by-name",
+        return ProxyEvidence(name, verdict="unknown", code="known-dlls-unreadable", advisory=True,
+                             detail=f"{how} found but the KnownDLLs list could not be read", **common)
+    return ProxyEvidence(name, verdict="loaded-by-name", code="name-reference",
                          detail=f"{how} by name in {', '.join(static + delayed)}: the search order would look in the game "
                                 "folder unless the program restricts it or the name is an implicit KnownDLL. "
                                 "Static evidence only, not an observed load", **common)

@@ -38,7 +38,12 @@ Adapt `WriteGuard.preflight` reports to `WriteBlock` without dropping unverifiab
 read-only, reparse, hard-link, protected-directory, in-use or access failures.
 Bind each proxy target to `assess_proxy_load` and KnownDLLs evidence; a static or
 delay import is evidence of a name reference, never proof of runtime loading.
-Unknown architecture, registry view or DLL evidence must refuse deployment.
+A definite conflict (invalid or API-set name, KnownDLL, bitness or payload mismatch,
+foreign ownership, or an existing OpenFG runtime or plugin) must refuse deployment;
+absence of a direct import is missing evidence and a warning, not a conflict. The same
+applies to a statically referenced name with redirection, or a name reference whose
+KnownDLLs list cannot be read: both are advisory, not proved collisions. Unknown
+architecture and unreadable executable or proxy evidence must refuse deployment.
 Define the transaction/revalidation boundary and race handling before changing the
 native interlock. Do not infer permission from a successful read-only scan.
 

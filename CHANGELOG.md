@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-beta.2 - unreleased
+
+- Warn during the scan when the game's .exe does not reference the chosen loader, and still install it; a definite conflict (KnownDLL, bitness, payload or ownership) still refuses.
+- Detect an existing OpenFG setup and refuse to replace, adopt or auto-import it (restore stays available); an OpenFG conflict is distinct from missing static loader evidence.
+
 ## 0.4.0-beta.1 - unreleased
 
 - Show when a game may not load the chosen loader file during the scan, and refuse it before downloading anything.

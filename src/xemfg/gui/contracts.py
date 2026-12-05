@@ -127,6 +127,7 @@ class OptiScalerStatus:
     summary: str  # human-readable, e.g. "Not installed" or "Managed by XeMFG Helper"
     detail: str = ""  # e.g. the loader file name, shown as a tooltip
     manual_xemfg: bool = False  # recognized manual XeMFG files, still unmanaged
+    openfg: bool = False  # a separate OpenFG setup occupies this folder
     adoptable: bool = False  # Adopt existing setup is possible for this game
     set_id: str = ""  # the recognized manifest set, when any
     import_status: str = ""  # automatic import this scan: imported | deferred | unsupported | ""
@@ -197,8 +198,13 @@ class GameEntry:
 
     @property
     def setup_blocked(self) -> bool:
-        """A scan-time setup blocker stops Apply; warnings (caution) never do."""
-        return self.setup.state == BLOCKED
+        """A scan-time setup blocker stops Apply; warnings (caution) never do.
+
+        ``UNSUPPORTED`` is the scan's hard-blocker state for a reason other than
+        anti-cheat (for example a game file conflict); it stops Apply exactly like
+        ``BLOCKED``.
+        """
+        return self.setup.state in (BLOCKED, UNSUPPORTED)
 
     @property
     def setup(self) -> Readiness:

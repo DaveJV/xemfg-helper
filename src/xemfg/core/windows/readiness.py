@@ -44,6 +44,10 @@ Proxy loading
     folder.  No probe is bundled, because a read-only loaded-module reader does
     not exist here.  Name-reference evidence is refused for deployment unless
     the caller explicitly opts in with ``allow_static_name_reference=True``.
+    Absence of a direct import is ``UNKNOWN`` with ``advisory=True``: a dynamic
+    ``LoadLibrary``, a dependency of another module or another process can
+    still load the name, so it is reported as a warning and never blocks
+    deployment.  Unreadable executable or proxy evidence stays a conflict.
 
 Non-Steam launchers
     Store clients are checked for presence only; no per-game updater state is
@@ -224,12 +228,19 @@ class ProxyReadiness:
     known_dlls_usable: bool = False
     issues: tuple[str, ...] = ()
     static_accepted: bool = False
+    code: str = ""  # machine-readable reason from the static evidence
+    advisory: bool = False  # missing evidence only; never a positive conflict
 
     @property
     def allows_deployment(self) -> bool:
         if self.state is ProxyState.RUNTIME_LOADED:
             return True
         return self.static_accepted and self.state is ProxyState.NAME_REFERENCE_ONLY
+
+    @property
+    def conflict(self) -> bool:
+        """A definite reason the proxy cannot load, not merely missing evidence."""
+        return not self.allows_deployment and not self.advisory
 
 
 @dataclass(frozen=True)
@@ -268,7 +279,7 @@ class ReadinessSummary:
             and self.process.allows_deployment
             and self.launcher is not None
             and self.launcher.allows_deployment
-            and all(p.allows_deployment for p in self.proxies)
+            and all(p.allows_deployment or p.advisory for p in self.proxies)
         )
 
     @property
@@ -283,9 +294,14 @@ class ReadinessSummary:
         elif not self.launcher.allows_deployment:
             out.append(f"launcher: {self.launcher.reason}")
         for proxy in self.proxies:
-            if not proxy.allows_deployment:
+            if proxy.conflict:
                 out.append(f"proxy {proxy.proxy}: {proxy.state.value} ({proxy.reason})")
         return tuple(out)
+
+    @property
+    def advisory_notes(self) -> tuple[str, ...]:
+        """Loader checks that could not confirm a direct import; never blockers."""
+        return tuple(f"{proxy.proxy}: {proxy.reason}" for proxy in self.proxies if proxy.advisory)
 
 
 # --------------------------------------------------------------------------- processes
@@ -700,6 +716,8 @@ def assess_proxy(exe: str | os.PathLike[str], proxy: str, *, proxy_file: str | o
         known_dlls_usable=kd.usable,
         issues=tuple(issues),
         static_accepted=bool(allow_static_name_reference),
+        code=evidence.code,
+        advisory=evidence.advisory,
     )
 
 

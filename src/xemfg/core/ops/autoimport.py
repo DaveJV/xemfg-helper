@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .. import fginput, ini as ini_mod
 from ..backends.xemfg import UPSCALER_DLL
+from ..compat import openfg_evidence
 from ..state import STATE_DIR, GameState
 
 IMPORTED = "imported"
@@ -150,6 +151,9 @@ def assess(ctx, game) -> AutoImport:
 
     from .adopt import live_target
     unsupported: list[str] = []
+    openfg = openfg_evidence(exe_dir)
+    if openfg:
+        unsupported.append("OpenFG is installed (" + ", ".join(openfg) + ")")
     if not ip.is_file():
         unsupported.append("OptiScaler.ini is missing")
     elif _linked(ip):

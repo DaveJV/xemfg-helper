@@ -354,10 +354,9 @@ def test_anticheat_is_blocked_even_with_the_override(nat, tmp_path):
 
 @native_only
 @pytest.mark.parametrize("exe,knowns", [
-    (make_pe(imports=("kernel32.dll",)), ("kernel32.dll",)),  # no import: unknown, never assumed
     (GAME_EXE, ("kernel32.dll", "dxgi.dll")),  # KnownDLL: always from System32
     (make_pe(imports=("dxgi.dll",), bits=32), ("kernel32.dll",)),  # 32-bit game, 64-bit proxy
-    (b"MZ not a pe", ("kernel32.dll",)),  # unknown architecture
+    (b"MZ not a pe", ("kernel32.dll",)),  # unreadable executable evidence
 ])
 def test_proxy_load_evidence_is_rechecked_before_mutation(nat, tmp_path, exe, knowns):
     """The preview saw a loadable proxy; the evidence at execution time decides."""
@@ -373,6 +372,35 @@ def test_proxy_load_evidence_is_rechecked_before_mutation(nat, tmp_path, exe, kn
             ops.run_plan(ctx, prep.plan, yes=True)
     assert "proxy-load" in blocks_of(e)
     assert snap(g.install_dir) == before
+
+
+@native_only
+def test_openfg_is_blocked_at_the_native_gate(nat, tmp_path):
+    """A separate OpenFG runtime is a conflict, not missing loader evidence."""
+    world, dep, ev, g, ctx = _prepared(
+        nat, tmp_path, files={**TIER_FILES["native"], "OpenFgRuntime.dll": b"MZ OpenFG runtime"})
+    before = snap(g.install_dir)
+    with dep.activated():
+        prep = apply.build(ctx, g, apply.Request())
+        with pytest.raises(GameWritesBlocked) as e:
+            ops.run_plan(ctx, prep.plan, yes=True)
+    assert "openfg-conflict" in blocks_of(e)
+    assert snap(g.install_dir) == before
+
+
+@native_only
+def test_a_missing_direct_import_does_not_refuse_the_write_gate(nat, tmp_path):
+    """Absence of a direct import is a warning: the name can still load dynamically or as a
+    dependency of another module, so the gate proceeds instead of refusing after a download."""
+    world, m, f, dep, ev = nat
+    g = standalone(tmp_path)
+    ctx = native_ctx(world, f, dep, [g])
+    with dep.activated():
+        prep = apply.build(ctx, g, apply.Request())
+        g.exe.write_bytes(make_pe(imports=("kernel32.dll",)))  # valid game exe, no direct import
+        assert ops.run_plan(ctx, prep.plan, yes=True)
+    assert (g.install_dir / "dxgi.dll").is_file()
+    assert GameState.load(g.exe.parent) is not None
 
 
 @native_only

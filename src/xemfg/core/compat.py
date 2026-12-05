@@ -5,6 +5,7 @@ import os
 import struct
 from pathlib import Path
 
+from . import ini as ini_mod
 from .fginput import DLSS_FG, DLSS_SR, DllVersion, FgEvidence, StreamlineEvidence, with_conflicts
 from .models import CompatReport, ForeignProxy, Game, Tier
 from .mods import classify, cyboman_build, optiscaler_version
@@ -110,6 +111,39 @@ def detect_engine(files: dict[str, list[Path]], exe: Path | None) -> str | None:
 
 def _owned_by_optiscaler_folder(p: Path, exe_dir: Path) -> bool:
     return "optiscaler" in [x.lower() for x in p.relative_to(exe_dir).parts[:-1]] if exe_dir in p.parents else False
+
+
+OPENFG_MARKERS = ("OpenFgRuntime.dll", "OpenFG.asi")
+OPENFG_PLUGIN = Path("OptiScaler") / "plugins" / "OpenFG.asi"
+
+
+def openfg_evidence(exe_dir: Path) -> tuple[str, ...]:
+    """Files that prove an OpenFG runtime or plugin is installed in this game folder.
+
+    OpenFG is a separate frame-generation runtime: ``OpenFgRuntime.dll`` plus an
+    ``openfg`` folder in the OpenNR OptiScaler fork, or ``OpenFG.asi`` as an
+    official OptiScaler plugin.  XeMFG Helper never replaces it.  A lone
+    ``openfg`` kernel folder or an ``OpenFG.ini`` left behind is not proof.
+    """
+    found: list[str] = []
+    for name in OPENFG_MARKERS:
+        if (exe_dir / name).is_file():
+            found.append(name)
+    if (exe_dir / OPENFG_PLUGIN).is_file():
+        found.append(OPENFG_PLUGIN.as_posix())
+    if not found and (exe_dir / "OptiScaler.ini").is_file():
+        try:
+            i = ini_mod.Ini(ini_mod.read_text(exe_dir / "OptiScaler.ini"))
+        except (OSError, ValueError, UnicodeError):
+            i = None
+        if i is not None and any((i.get("FrameGen", key) or "").strip().casefold() == "openfg"
+                                 for key in ("FGInput", "FGOutput")):
+            found.append("OptiScaler.ini [FrameGen] FGOutput=openfg")
+    if found:
+        for name in ("OpenFG.ini", "openfg"):
+            if (exe_dir / name).exists():
+                found.append(f"{name}/" if name == "openfg" else name)
+    return tuple(found)
 
 
 def analyze(game: Game, optiscaler_hashes: set[str] | None = None,
@@ -229,6 +263,7 @@ def analyze(game: Game, optiscaler_hashes: set[str] | None = None,
                 r.foreign_proxies.append(ForeignProxy(name, kind))
     if (exe_dir / "OptiScaler.asi").is_file():
         r.optiscaler_proxy = r.optiscaler_proxy or "OptiScaler.asi"
+    r.openfg = openfg_evidence(exe_dir)
     up = exe_dir / "OptiScaler/amd_fidelityfx_upscaler_dx12.dll"
     if up.is_file():
         from .fsutil import sha256_or_none
@@ -283,6 +318,8 @@ def analyze(game: Game, optiscaler_hashes: set[str] | None = None,
     if r.optiscaler_proxy:
         r.flags.append(f"OptiScaler present as {r.optiscaler_proxy}" +
                        (f" ({r.optiscaler_version})" if r.optiscaler_version else ""))
+    if r.openfg:
+        r.flags.append("OpenFG present: " + ", ".join(r.openfg))
     # the FSR4 DLL itself is reported by ops/fsr4status (which file runs, version, GPU fit)
     return r
 

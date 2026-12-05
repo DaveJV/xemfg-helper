@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ..version import project_version
-from .contracts import BLOCKED, ConfigSelection, GameEntry, RenderGpu, Snapshot
+from .contracts import ConfigSelection, GameEntry, RenderGpu, Snapshot
 
 # table columns, left to right
 TITLE, COMPATIBILITY, SETUP, API, EXECUTABLE, INSTALL_DIR, INSTALLED = range(7)
@@ -16,6 +16,8 @@ def installation_label(game):
         return "Managed"
     if status.manual_xemfg:
         return "Existing setup"
+    if status.openfg:
+        return "OpenFG setup"
     if "installed manually" in status.summary:
         return "Manual loader"
     if status.summary == "Management status not checked":
@@ -161,5 +163,5 @@ class GamesState:
         games = f"{total} game" + ("" if total == 1 else "s")
         if shown != total:
             games = f"{shown} of {games} shown"
-        blocked = sum(1 for g in self.snapshot.games if g.compatibility.ready and g.setup.state == BLOCKED)
+        blocked = sum(1 for g in self.snapshot.games if g.compatibility.ready and g.setup_blocked)
         return f"{games}  ·  {compatible} compatible" + (f"  ·  {blocked} of those blocked now" if blocked else "")

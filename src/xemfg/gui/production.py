@@ -81,7 +81,8 @@ def readiness_probe(ctx):
 
         def review(self, game):
             found = self.assess(game, loader_candidates(self.ctx, game) if game.exe else ())
-            if any(p.allows_deployment for p in found.readiness.proxies):  # apply offers the free names
+            if any(p.allows_deployment or p.advisory for p in found.readiness.proxies):
+                # apply offers the free names, and missing direct-import evidence is a warning
                 found = replace(found, blockers=tuple(b for b in found.blockers if not b.startswith("proxy ")))
             return found
 
@@ -91,7 +92,7 @@ def readiness_probe(ctx):
 
 def setup_status(game, compatibility, write_enabled: bool, probe):
     """Whether this game's setup can be previewed now, with the backend's own blockers when known."""
-    live, technical = (), ()
+    live, technical, notices = (), (), ()
     if not write_enabled:
         mode = "locked"
     elif probe is None:
@@ -103,11 +104,14 @@ def setup_status(game, compatibility, write_enabled: bool, probe):
             live = assessment.live_issues(review, str(getattr(game.source, "value", game.source)))
             process = review.readiness.process
             technical = (*(f"Safety check: {b}" for b in review.blockers),
+                         *(f"Loader check: {w}" for w in review.warnings),
                          *((f"Process check: {process.reason}",) if process is not None else ()))
+            notices = tuple(review.warnings)
         except Exception as exc:  # uncertain evidence is never shown as clear
             live = (assessment.failed_check(str(exc)),)
             technical = (f"Safety check failed: {type(exc).__name__}: {exc}",)
-    return assessment.readiness(game, compatibility, mode=mode, live=live, technical=technical)
+    return assessment.readiness(game, compatibility, mode=mode, live=live, technical=technical,
+                                notices=notices)
 
 
 def input_options(report, ready: bool) -> tuple[ChoiceOption, ...]:
@@ -586,6 +590,7 @@ def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):
         return None, OptiScalerStatus(False, "Management status not checked", str(report.optiscaler_proxy or "")), False
     state = ctx.state(game.exe.parent) if game.exe else None
     manual = report.optiscaler_proxy
+    openfg = tuple(getattr(report, "openfg", ()))
     unmanaged = _inspect_manual(ctx, game, report) if not state and manual else None
     known = unmanaged if unmanaged is not None and unmanaged.matches_set else None
     adoptable = False
@@ -597,6 +602,11 @@ def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):
             True, "Managed by XeMFG Helper" + ("; existing setup imported" if state.adopted else ""),
             "Imported automatically during this scan; no game files were changed." if imported else "",
             import_status="imported" if imported else "", update=_update_state(ctx, state))
+    elif openfg:
+        status = OptiScalerStatus(False, "OpenFG setup detected; XeMFG Helper will not replace it",
+                                  "OpenFG files: " + ", ".join(openfg) +
+                                  "\nRemove or rename OpenFG, then select Scan to recheck.",
+                                  openfg=True)
     elif known is not None:
         adoptable = (game.exe.parent / "OptiScaler.ini").is_file()
         set_id = known.matches_set or ""
@@ -635,7 +645,7 @@ def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):
         from ..core.windows.beta import WindowsProductionAdapter
         try:
             review = WindowsProductionAdapter(ctx).assess(game, (ctx.config.default_proxy,))
-            status = replace(status, detail="\n".join((*review.blockers, review.estimate)))
+            status = replace(status, detail="\n".join((*review.blockers, *review.warnings, review.estimate)))
         except Exception as exc:
             status = replace(status, detail=f"Windows readiness unknown: {exc}; writes locked.")
     if not game.exe or not report.tier.value in ("native-fg", "upscaler"):

@@ -98,6 +98,7 @@ class CompatReport:
     foreign_proxies: list[ForeignProxy] = field(default_factory=list)
     optiscaler_proxy: str | None = None  # proxy file name holding OptiScaler
     optiscaler_version: str | None = None
+    openfg: tuple[str, ...] = ()  # OpenFG files; a separate FG runtime xemfg must not replace
     cyboman: str | None = None  # variant name or "unknown cyboman"
     evidence: FgEvidence = field(default_factory=FgEvidence)  # hardware-independent FG/DLSS evidence
 
