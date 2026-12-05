@@ -329,7 +329,8 @@ class MainWindow(QMainWindow):
                 "Take over this manual XeMFG setup. Only .xemfg/state.json and the registry are "
                 "written; you review the exact plan first. Existing files and OptiScaler.ini stay yours.")
         if not self.demo and game and game.write_enabled:
-            self.config.apply.setEnabled(not self._is_busy() and (s.is_dirty(key) or not game.optiscaler.installed))
+            self.config.apply.setEnabled(not self._is_busy() and not game.setup_blocked
+                                         and (s.is_dirty(key) or not game.optiscaler.installed))
             self.config.restore.setEnabled(not self._is_busy() and game.optiscaler.installed)
             self.config.apply.setToolTip("Shows every change for you to confirm before anything is written")
             self.config.restore.setToolTip("Put the original files back and remove the setup. You confirm first.")
@@ -404,14 +405,18 @@ class MainWindow(QMainWindow):
         self._refresh_selected()
 
     def _apply(self) -> None:
+        game = self.state.selected
+        if game is not None and game.setup_blocked and not self._is_busy():
+            # The scan snapshot still reports a setup blocker: never start a change from it.
+            self._refresh_status("Blocked at the last scan; nothing was changed. "
+                                 "Fix the blocker and select Scan to recheck.")
+            return
         if not self.demo:
-            game = self.state.selected
             if game is not None and game.write_enabled and not self._is_busy():
                 self._game_job("apply_game", GameChange(game.key, self.state.draft(game.key)))
             elif not self._is_busy():
                 self._refresh_status("Game writes are locked; nothing was changed")
             return
-        game = self.state.selected
         draft = self.state.draft(game.key) if game else None
         if game is None or draft is None or not self.state.is_dirty(game.key):
             return

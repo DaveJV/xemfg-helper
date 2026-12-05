@@ -196,6 +196,11 @@ class GameEntry:
         return self.current is not None and self.compatibility.ready
 
     @property
+    def setup_blocked(self) -> bool:
+        """A scan-time setup blocker stops Apply; warnings (caution) never do."""
+        return self.setup.state == BLOCKED
+
+    @property
     def setup(self) -> Readiness:
         """The scan-time setup status; without one, never better than "not checked"."""
         if self.readiness is not None:

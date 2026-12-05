@@ -12,6 +12,8 @@ from .contracts import (BLOCKED, CAUTION, REVIEW, UNCHECKED, ChoiceOption, Confi
 from .theme import C, plain_tooltip
 
 DIRTY_NOTE = "Changes not applied yet."
+BLOCKED_NOTE = ("Blocked at the last scan. Apply is unavailable until the blocker clears; "
+                "change Settings or select Scan to recheck.")
 FIELD_WIDTH = 560  # selectors stop growing here on very wide windows
 
 
@@ -222,6 +224,7 @@ class ConfigPanel(QFrame):
         super().__init__(parent)
         self.preview = False
         self._base_note = ""
+        self._blocked = False
         self.setObjectName("panel")
         col = QVBoxLayout(self)
         col.setContentsMargins(16, 16, 16, 16)
@@ -334,6 +337,7 @@ class ConfigPanel(QFrame):
         no draft is tracked, and Apply and Restore stay disabled."""
         self.preview = bool(preview_note)
         configurable = game is not None and game.configurable and draft is not None
+        self._blocked = bool(configurable and game.setup_blocked)
         previewable = (self.preview and game is not None and game.compatibility.ready and not configurable
                        and bool(game.input_options or game.frame_generation_options))
         if previewable:
@@ -393,14 +397,15 @@ class ConfigPanel(QFrame):
                                else "Not configurable for this game.")
         elif game.readiness is None:
             self._base_note = ""
-        elif game.setup.state == BLOCKED:
-            self._base_note = "Blocked at the last scan. Apply checks again."
+        elif game.setup_blocked:
+            self._base_note = BLOCKED_NOTE
         else:
             self._base_note = "Apply checks again and asks you to confirm."
         self.set_dirty(configurable and dirty)
 
     def set_dirty(self, dirty: bool) -> None:
         dirty = dirty and not self.preview
-        self.apply.setEnabled(dirty)
+        self.apply.setEnabled(dirty and not self._blocked)
         self.restore.setEnabled(dirty)
-        self.note.setText(DIRTY_NOTE if dirty else self._base_note)
+        # A blocked game keeps the explanatory footer even when a pending draft exists.
+        self.note.setText(self._base_note if self._blocked or not dirty else DIRTY_NOTE)

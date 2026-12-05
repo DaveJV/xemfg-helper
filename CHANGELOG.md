@@ -3,6 +3,7 @@
 ## 0.4.0-beta.1 - unreleased
 
 - Show when a game may not load the chosen loader file during the scan, and refuse it before downloading anything.
+- Disable Apply configuration while the last scan reports a setup blocker, explain why, and recheck after settings changes.
 - Keep the exact reason for a refused or failed change in Details, and report it in a dialog.
 - Write a rotating diagnostic log with credentials and the account folder name removed.
 - Add `--version` to the command line tool.
