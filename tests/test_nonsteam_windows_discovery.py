@@ -111,3 +111,19 @@ def test_one_broken_launcher_does_not_hide_the_others(tmp_path):
 
     assert [candidate.source for candidate in discovery.candidates] == [NonSteamSource.EPIC]
     assert any(error.startswith("GOG:") for error in discovery.errors)
+
+
+def test_opennr_host_executables_are_not_candidates_and_a_real_launcher_stays(tmp_path):
+    env = make_env(tmp_path)
+    install = tmp_path / "Bridgehead"
+    write(install / "Bridgehead.exe", b"x" * 2000)
+    write(install / "x86/OptiScalerDx9Host.exe", b"x" * 90000)
+    write(install / "OptiScaler64/OptiScalerDx9Host.exe", b"x" * 90000)
+    write(install / "amd-nr-host64.exe", b"x" * 90000)
+    other = tmp_path / "Hostage"
+    write(other / "Hostage.exe")
+
+    discovery = discover_nonsteam(reader=MemoryRegistry(), env=env, limits=Limits(), roots=[tmp_path])
+
+    chosen = {candidate.install_dir: candidate.exe for candidate in discovery.candidates}
+    assert chosen == {install: install / "Bridgehead.exe", other: other / "Hostage.exe"}

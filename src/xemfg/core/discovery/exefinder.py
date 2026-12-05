@@ -24,6 +24,11 @@ SKIP_DIRS = re.compile(
     r"\.xemfg|optiscaler|_backup.*|_original.*|_crack)$",
     re.I,
 )
+# Rendering-mod executables that ship beside a game and are big enough to outrank it.
+# OpenNR/OptiScaler installs its 32-bit bridge host (package ``x86/``, installed as
+# ``OptiScaler64/``) and OpenNR's ReShade route drops ``amd-nr-host64.exe`` in the game
+# folder. These are the vendors' exact file names, not a name pattern for games.
+MIDDLEWARE_EXES = {"optiscalerdx9host", "amd-nr-host64"}
 LIBRARY_DIRS = {"common", "games", "steamapps", "program files", "program files (x86)", "drive_c"}
 TIE_RATIO = 0.10  # two candidates within 10% size and in different folders = tie
 MAX_DEPTH = 6
@@ -53,7 +58,9 @@ def _walk(root: Path, max_depth: int = MAX_DEPTH):
 
 def is_non_game_exe(name: str) -> bool:
     stem = name.rsplit(".", 1)[0]
-    return stem.casefold() in {"ffmpeg", "ffprobe"} or bool(NON_GAME_EXE.search(stem))
+    folded = stem.casefold()
+    return (folded in {"ffmpeg", "ffprobe"} or folded in MIDDLEWARE_EXES
+            or bool(NON_GAME_EXE.search(stem)))
 
 
 def is_shipping_exe(folder: Path, name: str) -> bool:

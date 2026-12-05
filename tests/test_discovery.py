@@ -356,3 +356,24 @@ def test_media_tools_are_not_discovered_in_faugus_prefix(world, tmp_path):
     world._files(dc / "Program Files/FFmpeg", {"ffmpeg.exe": make_pe(), "ffprobe.exe": make_pe()})
     games = scan(world).games
     assert [g.key for g in games] == ["faugus:media"]
+
+
+def test_opennr_host_executables_do_not_win_ranking_or_become_games(world, tmp_path):
+    root = tmp_path / "Games"
+    opennr = root / "Bridgehead"
+    world._files(opennr, {"Bridgehead.exe": make_pe(size=2000),
+                          "x86/OptiScalerDx9Host.exe": make_pe(size=90000),
+                          "OptiScaler64/OptiScalerDx9Host.exe": make_pe(size=90000),
+                          "amd-nr-host64.exe": make_pe(size=90000),
+                          "OptiScaler64/OptiScaler/OptiScaler.ini": b"[FrameGen]\n"})
+    world._files(root / "Hostage", {"Hostage.exe": make_pe()})
+
+    assert exefinder.find_exe(opennr).exe == opennr / "Bridgehead.exe"
+    assert exefinder.is_non_game_exe("OptiScalerDx9Host.exe")
+    assert exefinder.is_non_game_exe("amd-nr-host64.exe")
+    assert not exefinder.is_non_game_exe("Bridgehead.exe")
+
+    games = {g.install_dir: g for g in scan(world, roots=[str(root)]).games}
+    assert set(games) == {opennr, root / "Hostage"}
+    assert games[opennr].exe == opennr / "Bridgehead.exe"
+    assert games[root / "Hostage"].exe == root / "Hostage/Hostage.exe"
