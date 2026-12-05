@@ -56,6 +56,9 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._stopped = worker is None
         self._change_note = ""
+        # A successful change is only confirmed by the rescan that follows it. Until that scan
+        # finishes, the retained snapshot no longer describes the game and must not claim success.
+        self._stale_snapshot = False
         # game key -> (plain summary, exact backend text) of its last unfinished change; kept across
         # scans until that game's next attempt
         self._failures: dict[str, tuple[str, str]] = {}
@@ -321,7 +324,8 @@ class MainWindow(QMainWindow):
         s = self.state
         game = s.selected
         key = game.key if game else None
-        self.details.show_game(game, self._failure_for(key), pending=s.is_dirty(key))
+        self.details.show_game(game, self._failure_for(key), pending=s.is_dirty(key),
+                               stale=self._stale_snapshot)
         self.config.show_game(game, s.draft(key) if key else None, s.gpu, fsr4_visible(s.gpu, game),
                               s.is_dirty(key), "" if self.demo or (game and game.write_enabled) else NO_WRITES)
         adoptable = bool(not self.demo and game and game.write_enabled and game.optiscaler.adoptable)
@@ -497,7 +501,8 @@ class MainWindow(QMainWindow):
             self.show_evidence(game)
 
     def _default_show_evidence(self, game) -> None:
-        dialog = EvidenceDialog(game, self, failure=self._failure_report(game.key))
+        dialog = EvidenceDialog(game, self, failure=self._failure_report(game.key),
+                                stale=self._stale_snapshot)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
@@ -580,6 +585,7 @@ class MainWindow(QMainWindow):
             reason = str(getattr(result, "message", "") or outcome.error or outcome.status)
             if outcome.status == "ok" and getattr(result, "ok", False):
                 self.state.restore(self._game_key)
+                self._stale_snapshot = True  # only the follow-up scan can confirm the new state
             elif outcome.status in ("blocked", "error"):
                 reason = failure_message(outcome.error or reason, outcome.status == "blocked")
                 self._failures[self._game_key] = (reason, outcome.error or "")
@@ -612,6 +618,7 @@ class MainWindow(QMainWindow):
             self.state.load(outcome.report.snapshot)
             self.scan_errors = tuple(outcome.report.errors)
             self.phase, self.error = "ready", ""
+            self._stale_snapshot = False
             message = f"{note}  ·  Scan finished" if note else "Scan finished"
         elif outcome.status == "cancelled":
             self.phase = "ready" if self.state.snapshot.games else "idle"

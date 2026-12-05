@@ -185,18 +185,24 @@ class GameEntry:
                 self.optiscaler.update, "Update status unknown")
         return self.readiness_label()
 
-    def readiness_label(self, *, pending: bool = False) -> str:
+    def readiness_label(self, *, pending: bool = False, failed: bool = False,
+                        stale: bool = False) -> str:
         """Visible setup-check label; only uninstalled review-ready games are ready to install.
 
         A managed install whose scan is clean and whose components are verified against the known
         versions is already installed, not a preview. Unapplied configuration edits keep the preview
-        wording, and an available or unverified update never claims the install is up to date.
+        wording, and an available or unverified update never claims the install is up to date. A
+        failed operation or a change whose rescan did not finish never claims the setup is current.
         """
         if self.setup.state == REVIEW:
             if not self.optiscaler.installed:
                 return "Ready to install"
+            if failed:
+                return "Last attempt did not complete"
             if pending:
                 return "Ready to preview"
+            if stale:
+                return "Rescan needed"
             if self.optiscaler.update == "current":
                 return "Installed and up to date"
         return self.setup.label

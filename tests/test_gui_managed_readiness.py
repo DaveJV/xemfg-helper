@@ -75,6 +75,34 @@ def test_managed_banner_never_claims_an_unverified_install_is_up_to_date(qtbot, 
     assert detail.status_title.text().startswith("Ready to preview:")
 
 
+def test_failed_operation_never_reports_the_install_as_current(qtbot):
+    from xemfg.gui.assessment import details_text
+    from xemfg.gui.evidence_dialog import EvidenceDialog, evidence_review
+
+    game = cases()[0][0]
+    assert "Installed and up to date" in details_text(game)
+    review = evidence_review(game, "Did not finish: boom")
+    assert review.state_label == "Last attempt did not complete"
+    dialog = EvidenceDialog(game, failure="Did not finish: boom")
+    qtbot.addWidget(dialog)
+    text = dialog.text.toPlainText()
+    assert "Installed and up to date" not in text
+    assert "Last attempt did not complete" in text
+
+
+def test_stale_snapshot_after_an_unfinished_rescan_never_claims_current(qtbot):
+    from xemfg.gui.assessment import details_text
+
+    game = cases()[0][0]
+    detail = GameDetails()
+    qtbot.addWidget(detail)
+    detail.show_game(game, stale=True)
+    assert detail.status_title.text().startswith("Rescan needed:")
+    assert "Installed and up to date" not in details_text(game, stale=True)
+    detail.show_game(game, pending=True, stale=True)  # unapplied edits still read as a preview
+    assert detail.status_title.text().startswith("Ready to preview:")
+
+
 @pytest.mark.parametrize("statuses,unverified,expected", [
     (("current",), (), "current"),
     (("current", "pinned"), (), "current"),

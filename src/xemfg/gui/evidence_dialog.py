@@ -12,11 +12,11 @@ from .contracts import CHOOSE, UNSUPPORTED
 from .review_dialog import ReviewDialog
 
 
-def evidence_text(game: GameEntry, failure: str = "") -> str:
-    return details_text(game, failure)
+def evidence_text(game: GameEntry, failure: str = "", *, stale: bool = False) -> str:
+    return details_text(game, failure, stale=stale)
 
 
-def evidence_review(game: GameEntry, failure: str = "") -> PlanReview:
+def evidence_review(game: GameEntry, failure: str = "", *, stale: bool = False) -> PlanReview:
     """The typed scan facts of one game: failures and blockers first, then support and gaps."""
     compat, setup = game.compatibility, game.setup
     groups: list[ReviewGroup] = []
@@ -65,13 +65,15 @@ def evidence_review(game: GameEntry, failure: str = "") -> PlanReview:
     else:
         state = READY
     return PlanReview(action="evidence", heading=game.title, sentence=ESTIMATE_NOTE, state=state,
-                      state_label=game.readiness_label(), impact=setup.headline, groups=tuple(groups),
-                      confirm_label="", technical=evidence_text(game, failure))
+                      state_label=game.readiness_label(failed=bool(failure), stale=stale),
+                      impact=setup.headline, groups=tuple(groups),
+                      confirm_label="", technical=evidence_text(game, failure, stale=stale))
 
 
 class EvidenceDialog(ReviewDialog):
-    def __init__(self, game: GameEntry, parent: QWidget | None = None, *, failure: str = "") -> None:
-        review = evidence_review(game, failure)
+    def __init__(self, game: GameEntry, parent: QWidget | None = None, *, failure: str = "",
+                 stale: bool = False) -> None:
+        review = evidence_review(game, failure, stale=stale)
         # A read-only screen is never "blocked" in the confirm sense: its only button is Close.
         super().__init__(review, parent, title=f"Details: {game.title}")
         self.setAccessibleName("Game details")

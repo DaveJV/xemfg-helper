@@ -99,6 +99,30 @@ def test_native_apply_banner_reports_installed_and_up_to_date(nat, tmp_path, ui_
     assert window.details.status_title.text().startswith("Installed and up to date:")
 
 
+def test_native_failed_rescan_after_restore_does_not_claim_installed(nat, tmp_path, ui_window,
+                                                                     qtbot, monkeypatch):
+    """A change whose follow-up scan did not finish must not keep the old success wording."""
+    window, worker, game, ev = native_window(nat, tmp_path, ui_window)
+    window.confirm_prompt = lambda text: True
+    window.config.apply.click()
+    finish(qtbot, window)
+    assert GameState.load(game.exe.parent) is not None
+    assert window.details.status_title.text().startswith("Installed and up to date:")
+
+    real_submit = worker.submit
+    def submit(operation, request=None):
+        if operation == "scan":
+            raise RuntimeError("injected scan start failure")
+        return real_submit(operation, request)
+    monkeypatch.setattr(worker, "submit", submit)
+    window.config.restore.click()
+    finish(qtbot, window)
+    assert GameState.load(game.exe.parent) is None
+    assert window.phase == "error"
+    assert not window.details.status_title.text().startswith("Installed and up to date")
+    assert window.details.status_title.text().startswith("Rescan needed:")
+
+
 def test_native_rejects_changed_after_preview_and_rescans(nat, tmp_path, ui_window, qtbot):
     window, worker, game, ev = native_window(nat, tmp_path, ui_window)
     foreign = game.exe.parent / "dxgi.dll"
