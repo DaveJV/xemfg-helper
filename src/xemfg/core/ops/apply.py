@@ -317,6 +317,22 @@ def _fg_recommendation(decision: fginput.Decision | None) -> fginput.Decision | 
     return decision if decision is not None and decision.admitted else None
 
 
+def _dlss_pair_conflict(report, decision: fginput.Decision) -> str | None:
+    """The duplicate Streamline-pair conflict when the selected DLSS route needs one pair.
+
+    `compat` keeps this out of `report.warnings` for a native-FSR game; a DLSSG selection still
+    needs one unique pair, so surface it unless the decision or the report already says it.
+    """
+    if any(fginput.STREAMLINE_PAIR_AMBIGUITY in b for b in decision.blockers):
+        return None
+    for conflict in report.evidence_conflicts:
+        if not conflict.startswith(fginput.STREAMLINE_PAIR_AMBIGUITY):
+            continue
+        line = f"DLSS evidence conflict: {conflict}"
+        return None if line in report.warnings else line
+    return None
+
+
 def _resolve_gpu_hint(ctx: Context, req: Request, game: Game,
                       warnings: list[str]) -> fginput.GpuHint:
     """The physical adapter's vendor for FG, scoped to this operation; never a stale slot guess."""
@@ -411,6 +427,9 @@ def resolve_fg(ctx: Context, game: Game, req: Request, state: GameState | None, 
                             + ("; ".join(decision.blockers) or "verify it at runtime"))
         elif pref.origin != fgpreference.RECOMMENDATION:
             warnings.append("DLSSG is a recorded/explicit choice, not a new automatic recommendation")
+        pair_conflict = _dlss_pair_conflict(report, decision)
+        if pair_conflict:
+            warnings.append(pair_conflict)
 
     proposal = spoofproposal.SpoofProposal(None)
     if pref.selected and pref.fg_input == fginput.DLSSG:
