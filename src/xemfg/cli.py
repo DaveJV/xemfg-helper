@@ -437,6 +437,10 @@ def check():
         con.print(f"  [cyan]AMD released FSR SDK {r.newest_sdk}[/]; xemfg's official DLL list does not have it yet")
     for gc_ in r.games:
         con.print(f"[bold]{gc_.title}[/]")
+        if gc_.openfg:
+            con.print(f"  [yellow]OpenFG setup detected[/] ({', '.join(gc_.openfg)}); "
+                      "component updates are not offered while it is present")
+            continue
         t = Table(box=None, pad_edge=False, show_header=False)
         for _ in range(4):
             t.add_column(overflow="fold")
@@ -446,7 +450,7 @@ def check():
         con.print(t)
         for why in gc_.unverified:
             con.print(f"  [yellow]unverified combination:[/] {why}")
-    if any(row.status == "update" for g in r.games for row in g.rows):
+    if any(row.status == "update" for g in r.games if not g.openfg for row in g.rows):
         con.print("`xemfg update --all` updates everything not pinned; `--only nightly,mfgu` picks components")
     from .core.ops.fsr4status import report
 

@@ -1044,6 +1044,10 @@ class XemfgApp(App):
         n = 0
         for g in r.games:
             lines.append(f"\n{g.title}")
+            if g.openfg:
+                lines.append(f"  OpenFG setup detected ({', '.join(g.openfg)}); "
+                             "component updates are not offered while it is present")
+                continue
             for row in g.rows:
                 lines.append(f"  {row.component:10} {row.installed:40} {row.newest:28} {row.status}")
                 n += row.status == "update"

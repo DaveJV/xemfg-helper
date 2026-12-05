@@ -152,6 +152,30 @@ def test_explicit_update_preserves_per_game_configuration(world, tmp_path):
     assert ui.confirms and "recorded frame-generation, target and FSR4 settings are preserved" in ui.confirms[-1]
 
 
+def test_openfg_conflicted_managed_game_is_not_offered_or_counted(world, tmp_path):
+    """A managed game with a separate OpenFG setup keeps its record but gets no update offer."""
+    from xemfg.gui.production import live_status
+    from xemfg.version import project_version
+
+    routes, _ = live_routes()
+    root, key = installed_world(world, tmp_path)
+    ctx = make_ctx(world, FakeFetcher(routes))
+    offered = live_status(ctx, project_version())
+    assert any(item.game_key == key and item.status == "update" for item in offered.games)
+
+    state_before = (root / ".xemfg/state.json").read_bytes()
+    registry_before = world.paths.registry_file.read_bytes()
+    (root / "OpenFgRuntime.dll").write_bytes(b"MZ OpenFG runtime")
+    report = live_status(ctx, project_version())
+
+    assert not any(item.game_key == key for item in report.games)
+    details = "\n".join(report.details)
+    assert "OpenFG setup detected" in details and "OpenFgRuntime.dll" in details
+    assert "No component update is offered" in report.summary
+    assert (root / ".xemfg/state.json").read_bytes() == state_before
+    assert world.paths.registry_file.read_bytes() == registry_before
+
+
 def test_updates_section_offers_only_explicit_component_updates(qtbot):
     import pytest
 

@@ -4,7 +4,7 @@
 
 - Label the automatic VRR choice Auto in settings.
 - Do not treat OpenNR and OptiScaler helper executables as games during discovery.
-- Show an OpenFG setup for an already managed game and keep Restore available.
+- Show an OpenFG setup for an already managed game, keep Restore available, and stop offering it component updates while OpenFG is present.
 
 ## 0.4.0-beta.3 - unreleased
 

@@ -506,7 +506,15 @@ def live_status(ctx, app_version: str):
             details.append(f"{COMPONENT_LABELS[component]}: {have} (current upstream release)")
 
     games = []
+    conflicted = 0
     for game in result.games:
+        if game.openfg:
+            # A managed game can gain a separate OpenFG setup later.  Keep its ownership record
+            # and Restore, but do not offer a component update this folder would refuse.
+            conflicted += 1
+            details.append(f"{game.title}: OpenFG setup detected ({', '.join(game.openfg)}); "
+                           "component updates are not offered while it is present.")
+            continue
         for row in game.rows:
             if row.component not in _COMPONENT_ORDER:
                 continue
@@ -532,6 +540,9 @@ def live_status(ctx, app_version: str):
     elif not result.games:
         summary = ("Upstream checked. No managed game is recorded yet." if not updates else
                    f"Upstream checked. {updates} component update{'s' if updates != 1 else ''} available.")
+    elif conflicted == len(result.games):
+        summary = ("Upstream checked. No component update is offered for a managed game while "
+                   "OpenFG is present.")
     elif not updates:
         summary = "Upstream checked. Installed components match the latest releases."
     else:

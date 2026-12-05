@@ -15,6 +15,7 @@ class GameCheck:
     key: str
     rows: list  # components.Row
     unverified: list[str]
+    openfg: tuple[str, ...] = ()  # a separate OpenFG setup; no component update is offered
 
 
 @dataclass
@@ -51,6 +52,7 @@ def check(ctx: Context, log=lambda s: None) -> CheckResult:
     Nothing is saved; `xemfg update` (or `manifest refresh`) does that.
     """
     from .. import fsr4
+    from ..compat import openfg_evidence
     from .components import rows
 
     m = ctx.manifest
@@ -82,7 +84,8 @@ def check(ctx: Context, log=lambda s: None) -> CheckResult:
         if st is None or not st.components:
             continue
         r, unverified = rows(ctx, st, newest)
-        res.games.append(GameCheck(e.title, e.key, r, unverified))
+        res.games.append(GameCheck(e.title, e.key, r, unverified,
+                                   openfg_evidence(Path(e.exe_dir))))
     return res
 
 
