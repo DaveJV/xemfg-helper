@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-beta.5 - unreleased
+
+- Report a current managed install as installed in the readiness banner and keep failed or stale operations out of its success wording.
+- Treat duplicate Streamline copies as detail for a live DLSS input, and keep the warning on the selected route in the CLI and TUI.
+- Exclude OpenFG-conflicted games from health results and component update offers.
+- Check component updates on launch without blocking the serial worker, and badge the Settings tab when one is available.
+
 ## 0.4.0-beta.4 - unreleased
 
 - Label the automatic VRR choice Auto in settings.
