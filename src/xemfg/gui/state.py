@@ -12,12 +12,12 @@ COLUMNS = ("Game", "Compatibility", "Setup", "API", "Executable", "Install folde
 
 def installation_label(game):
     status = game.optiscaler
+    if status.openfg:
+        return "OpenFG setup"
     if status.installed:
         return "Managed"
     if status.manual_xemfg:
         return "Existing setup"
-    if status.openfg:
-        return "OpenFG setup"
     if "installed manually" in status.summary:
         return "Manual loader"
     if status.summary == "Management status not checked":

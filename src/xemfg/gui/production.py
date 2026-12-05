@@ -691,10 +691,21 @@ def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):
     deferred = False
     if state:
         imported = auto_status == "imported"
-        status = OptiScalerStatus(
-            True, "Managed by XeMFG Helper" + ("; existing setup imported" if state.adopted else ""),
-            "Imported automatically during this scan; no game files were changed." if imported else "",
-            import_status="imported" if imported else "", update=_update_state(ctx, state))
+        if openfg:
+            # A managed game can still gain a separate OpenFG setup later.  Show that conflict
+            # instead of the stale managed label, while keeping the recorded install so Restore
+            # stays available (it removes only XeMFG's own files).
+            status = OptiScalerStatus(
+                True, "OpenFG setup detected; the XeMFG setup can still be restored",
+                "OpenFG files: " + ", ".join(openfg) +
+                "\nXeMFG Helper will not change this game folder while OpenFG is present."
+                "\nRemove or rename OpenFG, then select Scan to recheck.",
+                openfg=True, update=_update_state(ctx, state))
+        else:
+            status = OptiScalerStatus(
+                True, "Managed by XeMFG Helper" + ("; existing setup imported" if state.adopted else ""),
+                "Imported automatically during this scan; no game files were changed." if imported else "",
+                import_status="imported" if imported else "", update=_update_state(ctx, state))
     elif openfg:
         status = OptiScalerStatus(False, "OpenFG setup detected; XeMFG Helper will not replace it",
                                   "OpenFG files: " + ", ".join(openfg) +

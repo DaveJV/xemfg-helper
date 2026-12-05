@@ -164,6 +164,34 @@ def test_restore_stays_available_when_openfg_arrives_later(nat, tmp_path, monkey
 
 
 @native_only
+def test_managed_game_with_openfg_displays_openfg_setup_and_keeps_restore(nat, tmp_path, monkeypatch):
+    """OpenFG added after a managed install outranks the managed label without losing the record."""
+    from xemfg.gui import production as gui
+    from xemfg.gui.contracts import Compatibility, GameEntry
+
+    game, ctx, adapter = production(nat, tmp_path, monkeypatch)
+    plan, _ = adapter.prepare(game, apply.Request(), preview=False)
+    with adapter.activated():
+        assert ops.run_plan(ctx, plan, yes=True)
+    _, managed, _ = gui.game_configuration(ctx, game, ctx.compat(game), (), (), ())
+    assert managed.installed and not managed.openfg
+
+    drop_openfg(game)
+    ctx._compat.clear()
+    _, status, _ = gui.game_configuration(ctx, game, ctx.compat(game), (), (), ())
+    assert status.installed and status.openfg
+    assert status.summary.startswith("OpenFG") and "Managed by XeMFG Helper" not in status.summary
+    assert status.update == managed.update  # managed metadata is retained for the row
+    entry = GameEntry(game.key, game.title, ("DirectX 12",), "Game.exe", str(game.install_dir),
+                      Compatibility("native-fg", "Supported"), status)
+    assert installation_label(entry) == "OpenFG setup"
+
+    with adapter.activated():
+        assert uninstall.uninstall(ctx, game, yes=True)
+    assert GameState.load(game.exe.parent) is None
+
+
+@native_only
 def test_openfg_refuses_adoption_and_automatic_import(nat, tmp_path, monkeypatch):
     files = {**manual_files(nat[1]), **OPENFG_FILES}
     game, ctx, _ = production(nat, tmp_path, monkeypatch, files)
