@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ..version import project_version
-from .contracts import ConfigSelection, GameEntry, RenderGpu, Snapshot
+from .contracts import ConfigSelection, GameEntry, LocalStatus, RenderGpu, Snapshot
 
 # table columns, left to right
 TITLE, COMPATIBILITY, SETUP, API, EXECUTABLE, INSTALL_DIR, INSTALLED = range(7)
@@ -26,6 +26,36 @@ def installation_label(game):
 
 
 CONFIG_FIELDS = ("frame_generation", "fg_input", "fsr4", "gpu_spoof")
+
+
+def eligible_update_count(status: LocalStatus | None) -> int:
+    """Available component updates a user could apply now: live, actionable, one per game row.
+
+    Pinned, informational and OpenFG-conflicted rows are not offered by the Updates section, so
+    they never count. Repeated identical rows are counted once.
+    """
+    if status is None or not status.live:
+        return 0
+    seen: set[tuple[str, str, str]] = set()
+    for item in status.games:
+        if item.status != "update" or not item.game_key or not item.version:
+            continue
+        seen.add((item.game_key, item.component, item.version))
+    return len(seen)
+
+
+def without_applied_update(status: LocalStatus | None, request) -> LocalStatus | None:
+    """The last known live status after one confirmed component update succeeded."""
+    if status is None:
+        return None
+    games = tuple(item for item in status.games
+                  if not (item.game_key == request.key and item.component == request.component
+                          and item.version == request.version))
+    summary = status.summary
+    remaining = replace(status, games=games)
+    if status.live and eligible_update_count(remaining) == 0:
+        summary = "Upstream checked. Installed components match the latest releases."
+    return replace(remaining, summary=summary)
 
 
 def _sort_key(game: GameEntry, column: int):

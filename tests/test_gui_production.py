@@ -543,7 +543,8 @@ def test_only_the_expected_config_operations_exist():
 def test_updates_page_reports_local_metadata_without_an_update_claim(env, qtbot, tmp_path):
     manifest = FakeManifest()
     manifest.source = tmp_path / "data/manifest.toml"
-    window, _, _ = env(auto_scan=True, manifest=manifest)
+    window, _, _ = env(manifest=manifest)
+    window.scan()
     finish(qtbot, window)
     page = window.settings_page.updates_section
     assert "Local metadata only" in page.summary.text()
@@ -579,7 +580,8 @@ def test_updates_section_lives_in_settings_and_keeps_its_refresh_action(env, qtb
 
 
 def test_updates_page_states_unavailability_explicitly(env, qtbot):
-    window, _, _ = env(auto_scan=True)  # the fake context has no manifest
+    window, _, _ = env()  # the fake context has no manifest
+    window.scan()
     finish(qtbot, window)
     assert "unavailable" in window.settings_page.updates_section.summary.text().lower()
     assert "No local manifest" not in window.settings_page.updates_section.summary.text()
@@ -592,6 +594,105 @@ def test_updates_refresh_does_not_write_config(env, qtbot):
     window.settings_page.updates_section.refresh.click()
     finish(qtbot, window)
     assert contexts[0].config_writes == 0
+
+
+def _update_item(component="mfgu", key="root:/games/Alpha", title="Alpha", installed="v1.7.2",
+                 available="v1.7.3", status="update", version="v1.7.3"):
+    from xemfg.gui.contracts import UpdateItem
+
+    return UpdateItem(component, "MFG Unlocker (XeMFG component)", installed, available, status,
+                      version=version, game_key=key, game_title=title)
+
+
+def _update_status(item, *, summary="Upstream checked. 1 component update available.", live=True):
+    from xemfg.gui.contracts import LocalStatus
+
+    return LocalStatus(True, summary, ("XeMFG Helper (application): test",),
+                       app_version="test", upstream=(item,), games=(item,), live=live)
+
+
+def test_launch_update_check_is_automatic_nonblocking_single_and_navigation(env, qtbot, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    entered, release = Event(), Event()
+    calls = []
+    item = _update_item()
+
+    def live_status(ctx, app_version):
+        calls.append(1)
+        entered.set()
+        assert release.wait(5)
+        return _update_status(item)
+
+    monkeypatch.setattr(production, "live_status", live_status)
+    window, _, contexts = env(auto_scan=True)
+    window.confirm_prompt = lambda message: pytest.fail("the launch check must not open a dialog")
+    window.pick_prompt = lambda *args: pytest.fail("the launch check must not open a dialog")
+    qtbot.waitUntil(entered.is_set, timeout=5000)
+    assert window.phase == "ready" and window.table.model().rowCount() == 2
+    assert window._jobs  # the check is still running on the worker, not blocking the window
+    assert window.title_bar.update_badge.isHidden()
+    release.set()
+    finish(qtbot, window)
+
+    assert len(calls) == 1
+    assert contexts[0].config_writes == 0
+    assert window._update_request is None
+    assert window.title_bar.update_badge.isVisibleTo(window)
+    assert window.title_bar.update_badge.text() == "1"
+    assert "update" in window.title_bar.update_badge.accessibleName()
+    assert window.title_bar.update_badge.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    window.title_bar.tabs.button(1).click()
+    assert window.pages.currentWidget() is window.settings_page
+
+    window.scan()
+    finish(qtbot, window)
+    assert len(calls) == 1  # a later scan does not start another automatic check
+
+    window.settings_page.updates_section.refresh.click()
+    finish(qtbot, window)
+    assert len(calls) == 2  # the manual Refresh still works
+
+
+def test_update_badge_preserves_known_state_on_failure_and_clears_when_current(env, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    from xemfg.gui.contracts import LocalStatus
+
+    item = _update_item()
+    known = _update_status(item)
+    current = LocalStatus(True, "Upstream checked. Installed components match the latest releases.",
+                          ("XeMFG Helper (application): test",), app_version="test", live=True)
+    mode = {"value": "known"}
+
+    def live_status(ctx, app_version):
+        if mode["value"] == "offline":
+            raise RuntimeError("network unavailable")
+        return known if mode["value"] == "known" else current
+
+    monkeypatch.setattr(production, "live_status", live_status)
+    window, _, contexts = env(auto_scan=True)
+    finish(qtbot, window)
+    page = window.settings_page.updates_section
+    assert window.title_bar.update_badge.text() == "1"
+    assert page.update_rows.findChildren(QPushButton)
+
+    mode["value"] = "offline"
+    page.refresh.click()
+    finish(qtbot, window)
+    assert window.title_bar.update_badge.text() == "1"
+    assert window.title_bar.update_badge.isVisibleTo(window)
+    assert "last known component state" in page.summary.text()
+    assert page.update_rows.findChildren(QPushButton)  # the known comparison is still shown
+    assert contexts[0].config_writes == 0
+
+    mode["value"] = "current"
+    page.refresh.click()
+    finish(qtbot, window)
+    assert window.title_bar.update_badge.isHidden()
+    assert "match the latest releases" in page.summary.text()
+    assert not page.update_rows.findChildren(QPushButton)
 
 
 def test_local_steam_artwork_and_placeholder_fallback(qtbot, tmp_path):

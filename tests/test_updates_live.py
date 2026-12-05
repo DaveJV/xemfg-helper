@@ -242,6 +242,37 @@ def test_updates_section_offers_only_explicit_component_updates(qtbot):
     assert seen[0].component == "mfgu" and seen[0].version == "v1.7.3"
 
 
+def test_update_badge_counts_only_live_unique_eligible_updates():
+    from dataclasses import replace
+
+    from xemfg.gui.contracts import LocalStatus, UpdateItem, UpdateRequest
+    from xemfg.gui.state import eligible_update_count, without_applied_update
+
+    def item(key, component="mfgu", status="update", version="v1.7.3", available="v1.7.3"):
+        return UpdateItem(component, f"{component} (XeMFG component)", "v1.7.2", available, status,
+                          version=version, game_key=key, game_title=key)
+
+    mfgu = item("faugus:g")
+    duplicate = item("faugus:g")
+    fsr4 = item("faugus:g", component="fsr4", version="dll-2", available="dll-2")
+    pinned = item("faugus:h", status="pinned", version="")
+    missing_version = item("faugus:h", version="", available="v1.7.4")
+    upstream_only = item("", component="nightly", version="nightly-2", available="nightly-2")
+    status = LocalStatus(True, "Upstream checked.", (), upstream=(upstream_only,),
+                         games=(mfgu, duplicate, fsr4, pinned, missing_version, upstream_only), live=True)
+
+    assert eligible_update_count(status) == 2
+    assert eligible_update_count(replace(status, live=False)) == 0
+    assert eligible_update_count(None) == 0
+
+    after = without_applied_update(status, UpdateRequest("faugus:g", "mfgu", "v1.7.3"))
+    assert eligible_update_count(after) == 1
+    assert not any(row.component == "mfgu" and row.version == "v1.7.3" for row in after.games)
+    cleared = without_applied_update(after, UpdateRequest("faugus:g", "fsr4", "dll-2"))
+    assert eligible_update_count(cleared) == 0
+    assert "match the latest releases" in cleared.summary
+
+
 def test_bundled_component_and_app_versions_are_different_things():
     from xemfg.version import project_version
 

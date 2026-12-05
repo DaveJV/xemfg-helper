@@ -24,7 +24,8 @@ from .evidence_dialog import EvidenceDialog
 from .games_table import GamesTable
 from .review_dialog import ChoiceDialog, ReviewDialog, failure_dialog
 from .settings_page import SettingsPage
-from .state import GamesState, fsr4_visible, project_version
+from .state import (GamesState, eligible_update_count, fsr4_visible, project_version,
+                    without_applied_update)
 from .theme import C, plain_tooltip
 from .title_bar import PAGES, TitleBar, app_icon
 
@@ -65,6 +66,12 @@ class MainWindow(QMainWindow):
         self._pending_review = None  # typed summary of the confirmation being asked right now
         self._splitter_moved = False
         self._auto_scan_pending = bool(auto_scan) and not self.demo
+        # One automatic upstream check per launch, after the initial scan. A failed check keeps the
+        # last successful comparison so the badge and rows do not vanish on a transient network error.
+        self._auto_updates_pending = bool(auto_scan) and not self.demo
+        self._known_updates: LocalStatus | None = None
+        self._updates_error = ""
+        self._update_request = None
         self.state = GamesState(backend.scan() if self.demo else EMPTY_SNAPSHOT)
         # Seams: tests (or another front end) replace these; the defaults open native dialogs.
         self.pick_directory = self._default_pick_directory
@@ -318,7 +325,11 @@ class MainWindow(QMainWindow):
         self.settings_page.show_settings(snapshot.settings, demo=self.demo)
         self.settings_page.show_sgdb(snapshot.sgdb, snapshot.games, demo=self.demo)
         self.settings_page.set_busy(self._is_busy())
-        self.settings_page.show_updates(snapshot.updates, demo=self.demo, busy=self._is_busy())
+        status = self._known_updates or snapshot.updates
+        self.settings_page.show_updates(status, demo=self.demo, busy=self._is_busy())
+        if self._updates_error and self._known_updates is not None:
+            self.settings_page.show_updates_error(self._updates_error)
+        self.title_bar.set_update_badge(eligible_update_count(self._known_updates))
 
     def _refresh_selected(self) -> None:
         s = self.state
@@ -466,7 +477,8 @@ class MainWindow(QMainWindow):
         if game is None or not game.write_enabled:
             self._refresh_status("Component updates are locked here; nothing was changed")
             return
-        self._game_job("update_component", request)
+        if self._game_job("update_component", request):
+            self._update_request = request
 
     def _failure_for(self, key: str | None) -> str:
         return self._failures.get(key, ("", ""))[0]
@@ -486,7 +498,7 @@ class MainWindow(QMainWindow):
             self._refresh_selected()
             self._refresh_status(reason)
             self._show_game_error(reason, str(exc))
-            return
+            return False
         self._jobs[request] = operation
         self._active = request
         self._game_key = payload.key
@@ -494,6 +506,7 @@ class MainWindow(QMainWindow):
         self._refresh_controls()
         self._refresh_pages()
         self._refresh_status("Preparing preview…")
+        return True
 
     def _evidence(self) -> None:
         game = self.state.selected
@@ -539,13 +552,14 @@ class MainWindow(QMainWindow):
         self._auto_scan_pending = False
         self.scan()
 
-    def refresh_updates(self) -> None:
-        """Explicit Updates Refresh: read upstream releases; no manifest or game write."""
+    def refresh_updates(self, automatic: bool = False) -> None:
+        """Read upstream releases once; no manifest or game write, and no duplicate when busy."""
         if self.demo:
             self.settings_page.show_updates(self.state.snapshot.updates, demo=True, busy=False)
             return
         if self._closing or self._jobs:
             return
+        self._auto_updates_pending = False
         try:
             request = self.worker.submit("check_updates")
         except RuntimeError as exc:
@@ -554,7 +568,14 @@ class MainWindow(QMainWindow):
         self._jobs[request] = "check_updates"
         self._refresh_controls()
         self._refresh_pages()
-        self._refresh_status("Checking upstream component releases…")
+        self._refresh_status("Checking component releases in the background…" if automatic
+                             else "Checking upstream component releases…")
+
+    def _after_scan(self) -> None:
+        """Start the one launch-time upstream check only after the initial scan has settled."""
+        if self._auto_updates_pending:
+            self._auto_updates_pending = False
+            self.refresh_updates(automatic=True)
 
     def cancel_scan(self) -> None:
         if self._active is not None and not self._cancelling:
@@ -566,24 +587,37 @@ class MainWindow(QMainWindow):
         operation = self._jobs.pop(outcome.request_id, None)
         if operation == "check_updates":
             if outcome.status == "ok" and outcome.report is not None:
+                self._known_updates = outcome.report
+                self._updates_error = ""
                 self.state.snapshot = replace(self.state.snapshot, updates=outcome.report)
-                self.settings_page.show_updates(outcome.report, demo=False, busy=False)
+                self._refresh_pages()
                 self._refresh_status(outcome.report.summary)
             else:
                 reason = outcome.error or outcome.status
-                status = LocalStatus(
-                    False, "Upstream component releases could not be read. Nothing was changed.",
-                    (f"Upstream check failed: {reason}",))
-                self.settings_page.show_updates(status, demo=False, busy=False)
-                self._refresh_status("Upstream check failed; nothing was changed")
+                self._updates_error = reason
+                if self._known_updates is not None:
+                    self._refresh_pages()
+                    self._refresh_status("Upstream check failed; showing the last known component state")
+                else:
+                    status = LocalStatus(
+                        False, "Upstream component releases could not be read. Nothing was changed.",
+                        (f"Upstream check failed: {reason}",))
+                    self.settings_page.show_updates(status, demo=False, busy=False)
+                    self._refresh_status("Upstream check failed; nothing was changed")
             self._refresh_controls()
             self.settings_page.set_busy(self._is_busy())
             return
         if operation in ("apply_game", "restore_game", "adopt_game", "update_component"):
             self._active = None
+            request = self._update_request if operation == "update_component" else None
+            self._update_request = None
             result = outcome.report
             reason = str(getattr(result, "message", "") or outcome.error or outcome.status)
             if outcome.status == "ok" and getattr(result, "ok", False):
+                if request is not None:
+                    self._known_updates = without_applied_update(self._known_updates, request)
+                    if self._known_updates is not None:
+                        self.state.snapshot = replace(self.state.snapshot, updates=self._known_updates)
                 self.state.restore(self._game_key)
                 self._stale_snapshot = True  # only the follow-up scan can confirm the new state
             elif outcome.status in ("blocked", "error"):
@@ -627,6 +661,7 @@ class MainWindow(QMainWindow):
             self.phase, self.error = "error", outcome.error or outcome.status
             message = f"Scan failed: {self.error}"
         self.refresh(message=message)
+        self._after_scan()
 
     def _change_completed(self, outcome) -> None:
         """A saved folder, executable or default: report it, then rescans to show the real result."""

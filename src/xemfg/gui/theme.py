@@ -84,6 +84,10 @@ QToolButton#navTab {{
 QToolButton#navTab:hover {{ color: {text}; }}
 QToolButton#navTab:checked {{ color: {text}; border-bottom: 2px solid {accent_hover}; font-weight: 600; }}
 QToolButton#navTab:focus {{ color: {text}; background: {raised_hover}; }}
+QLabel#navBadge {{
+    background: {accent}; color: white; border-radius: 8px; font-size: 8pt; font-weight: 600;
+    padding: 0 4px;
+}}
 QToolButton#captionButton {{ background: transparent; border: none; color: {text}; }}
 QToolButton#captionButton:hover {{ background: {raised_hover}; }}
 QToolButton#captionButton:pressed {{ background: {border_strong}; }}

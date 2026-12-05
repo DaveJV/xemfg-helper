@@ -1,7 +1,7 @@
 """The single title row: logo and name, the Games / Settings tabs, and the window buttons."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QWidget
 
@@ -84,6 +84,17 @@ class TitleBar(QWidget):
         self.tabs.button(0).setChecked(True)
         self.tabs.idClicked.connect(self.page_requested)
 
+        # A small count overlay on the Settings tab. It is transparent to the mouse, so a click
+        # anywhere on the tab (badge included) navigates as usual.
+        self.settings_tab = self.tabs.button(1)
+        self.update_badge = QLabel(self.settings_tab)
+        self.update_badge.setObjectName("navBadge")
+        self.update_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.update_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.update_badge.setFixedHeight(16)
+        self.update_badge.hide()
+        self.settings_tab.installEventFilter(self)
+
         row.addStretch(1)  # the empty stretch is the drag area
 
         self._glyphs = GLYPHS if self._has_icon_font() else FALLBACK
@@ -115,6 +126,39 @@ class TitleBar(QWidget):
 
     def set_page(self, index: int) -> None:
         self.tabs.button(index).setChecked(True)
+
+    def set_update_badge(self, count: int) -> None:
+        """Show a count of available component updates, or hide the badge when there are none."""
+        count = max(0, int(count))
+        self.update_badge.setText("99+" if count > 99 else str(count))
+        self.update_badge.setVisible(count > 0)
+        if count:
+            label = f"{count} component update{'s' if count != 1 else ''} available"
+            self.update_badge.setAccessibleName(label)
+            self.update_badge.setToolTip(label)
+            self.settings_tab.setToolTip(f"Settings (Ctrl+2) · {label}")
+            width = max(16, self.update_badge.sizeHint().width())
+            self.settings_tab.setMinimumWidth(self.settings_tab.sizeHint().width() + width + 8)
+            self._place_update_badge()
+            self.update_badge.raise_()
+        else:
+            self.update_badge.setAccessibleName("")
+            self.update_badge.setToolTip("")
+            self.settings_tab.setToolTip("Settings (Ctrl+2)")
+            self.settings_tab.setMinimumWidth(0)
+
+    def _place_update_badge(self) -> None:
+        if self.update_badge.isHidden():
+            return
+        width = max(16, self.update_badge.sizeHint().width())
+        self.update_badge.resize(width, 16)
+        self.update_badge.move(max(4, self.settings_tab.width() - width - 6),
+                               max(1, (self.settings_tab.height() - 16) // 2))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.settings_tab and event.type() == QEvent.Type.Resize:
+            self._place_update_badge()
+        return super().eventFilter(watched, event)
 
     def set_maximized(self, maximized: bool) -> None:
         self.max_button.setText(self._glyphs["restore" if maximized else "max"])

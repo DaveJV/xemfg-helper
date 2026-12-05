@@ -491,6 +491,9 @@ class SettingsPage(QWidget):
     def show_updates(self, status, *, demo: bool = False, busy: bool = False) -> None:
         self.updates_section.show_status(status, demo=demo, busy=busy)
 
+    def show_updates_error(self, message: str) -> None:
+        self.updates_section.show_refresh_error(message)
+
     def _tab_order_sgdb(self) -> None:
         order = (self.sgdb_key, self.sgdb_show, self.sgdb_retry, self.sgdb_clear,
                  self.sgdb_links, self.sgdb_opt_in, self.sgdb_fetch, self.sgdb_toggle, self.sgdb_games,

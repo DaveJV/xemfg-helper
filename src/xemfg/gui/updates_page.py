@@ -207,3 +207,9 @@ class UpdatesSection(QWidget):
             note.setTextFormat(Qt.TextFormat.PlainText)
             note.setWordWrap(True)
             self._update_layout.addWidget(note)
+
+    def show_refresh_error(self, message: str) -> None:
+        """A failed check keeps the last known comparison on screen and says why it is stale."""
+        text = str(message).strip() or "the upstream check failed"
+        self.summary.setText(f"Could not check upstream: {text}. "
+                             "Showing the last known component state; nothing was changed.")
