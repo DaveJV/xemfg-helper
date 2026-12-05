@@ -64,6 +64,70 @@ def test_read_only_status_uses_physical_adapter_not_fsr4_override(world, tmp_pat
     assert not (g.exe.parent / "OptiScaler.ini").exists()
 
 
+PAIR = "more than one game-local Streamline pair candidate"
+
+
+def native_pair_game(world, tmp_path, fg_input=None):
+    """A native-FSR game with two Streamline pairs and the given live FGInput."""
+    files = {
+        **TIER_FILES["native"],
+        "nvngx_dlssg.dll": fakepe.make_dll("310.2.0.0"),
+        "sl.interposer.dll": fakepe.make_dll("2.4.0.0"),
+        "sl.common.dll": fakepe.make_dll("2.4.0.0"),
+        "sl.dlss_g.dll": fakepe.make_dll("2.4.0.0"),
+        "bin/sl.interposer.dll": fakepe.make_dll("2.4.0.0"),
+    }
+    if fg_input:
+        files["OptiScaler.ini"] = f"[FrameGen]\r\nFGInput={fg_input}\r\n".encode()
+    return world.faugus_game("pair", "Pair Game", tmp_path / "Pair", files)
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def test_cli_warns_about_duplicate_pairs_for_a_live_dlssg_input(world, tmp_path, monkeypatch):
+    _, f = setup_sets(world)
+    native_pair_game(world, tmp_path, "DLSSG")
+    patched_default(monkeypatch, world, f)
+    status = _flat(CliRunner().invoke(cli.app, ["status", "pair"]).output)
+    assert PAIR in status
+    scan = _flat(CliRunner().invoke(cli.app, ["scan"]).output)
+    assert PAIR in scan
+
+
+def test_cli_pair_detail_stays_technical_for_the_native_fsr_input(world, tmp_path, monkeypatch):
+    _, f = setup_sets(world)
+    native_pair_game(world, tmp_path, "FSRFG")
+    patched_default(monkeypatch, world, f)
+    assert PAIR not in _flat(CliRunner().invoke(cli.app, ["status", "pair"]).output)
+    assert PAIR not in _flat(CliRunner().invoke(cli.app, ["scan"]).output)
+
+
+async def test_tui_details_warn_about_duplicate_pairs_for_a_live_dlssg_input(world, tmp_path):
+    _, f = setup_sets(world)
+    native_pair_game(world, tmp_path, "DLSSG")
+    from xemfg.tui.app import XemfgApp
+
+    app = XemfgApp(factory(world, f))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        details = app.details_for_cursor()
+        assert details is not None and PAIR in _flat(details[1].plain)
+
+
+async def test_tui_pair_detail_stays_technical_for_the_native_fsr_input(world, tmp_path):
+    _, f = setup_sets(world)
+    native_pair_game(world, tmp_path, "FSRFG")
+    from xemfg.tui.app import XemfgApp
+
+    app = XemfgApp(factory(world, f))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(app, pilot)
+        details = app.details_for_cursor()
+        assert details is not None and PAIR not in _flat(details[1].plain)
+
+
 def test_cli_fg_input_list_is_read_only_and_shows_evidence(world, tmp_path, monkeypatch):
     dlssg_game(world, tmp_path)
     patched_default(monkeypatch, world, FakeFetcher({}), gpu_override="rdna4")

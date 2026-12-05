@@ -137,6 +137,8 @@ def scan(new: bool = typer.Option(False, "--new", help="only games added since t
     lib = ctx.library(snapshot=True)
     games = lib.new_games if new else lib.games
     reg = ctx.registry
+    from .core.ops import fgstatus
+
     t = Table(box=None, pad_edge=False)
     for c in ("", "game", "source", "tier", "input", "status", "notes"):
         t.add_column(c, overflow="fold")
@@ -148,7 +150,9 @@ def scan(new: bool = typer.Option(False, "--new", help="only games added since t
             status = f"xemfg {e.set}"
         elif r.optiscaler_proxy:
             status = "OptiScaler (not by xemfg)"
-        notes = "; ".join(r.reasons + r.warnings + r.flags + _fsr4_summary(ctx, g, r))
+        pair = fgstatus.pair_warning(ctx, g, r)
+        notes = "; ".join(r.reasons + r.warnings + ([pair] if pair else []) + r.flags
+                          + _fsr4_summary(ctx, g, r))
         mark = "[bold cyan]NEW[/]" if g.key in lib.new_keys else ""
         t.add_row(mark, g.title, g.source.value + (f":{g.appid}" if g.appid else ""),
                   f"[{TIER_STYLE[r.tier]}]{r.tier.label}[/]", r.fg_input or "", status, notes)
@@ -334,6 +338,7 @@ def list_(all_: bool = typer.Option(False, "--all", help="include uninstalled en
 def status(game: Optional[str] = typer.Argument(None)):
     """Versions, per-file hash check, runner and launch options for one game (read-only)."""
     from .core.fsutil import sha256_or_none
+    from .core.ops import fgstatus
     from .core.ops.apply import current_launch_text
     from .core.ops.health import check_entry, inspect_unmanaged
 
@@ -344,7 +349,8 @@ def status(game: Optional[str] = typer.Argument(None)):
     con.print(f"  exe       {g.exe}  ({g.exe_reason})")
     con.print(f"  runner    {g.runner or '-'}" + (f"   prefix {g.prefix}" if g.prefix else ""))
     con.print(f"  tier      [{TIER_STYLE[r.tier]}]{r.tier.label}[/] {r.fg_input or ''} - {'; '.join(r.reasons)}")
-    for x in r.warnings + r.flags:
+    pair = fgstatus.pair_warning(ctx, g, r)
+    for x in r.warnings + ([pair] if pair else []) + r.flags:
         con.print(f"            {x}")
     launch = current_launch_text(ctx, g) if g.launch_target else None
     con.print(f"  launch    {launch!r}" if launch is not None else "  launch    (no launcher entry)")

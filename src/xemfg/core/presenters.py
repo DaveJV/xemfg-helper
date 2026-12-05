@@ -37,6 +37,24 @@ def exe_label(game: Game) -> str:
         return str(game.exe)
 
 
+def pair_conflict_warning(report: CompatReport, selected_input: str | None) -> str | None:
+    """The duplicate Streamline-pair warning when the selected input needs one unique pair.
+
+    `compat` keeps this out of `report.warnings` for a native-FSR game; callers that know the
+    live, recorded or explicit input use this to surface it for the DLSS route. None when the
+    selected input is not DLSSG, no duplicate-pair conflict was observed, or it is already present.
+    """
+    from .fginput import DLSSG, STREAMLINE_PAIR_AMBIGUITY, normalize_input
+
+    if normalize_input(selected_input) != DLSSG:
+        return None
+    for conflict in report.evidence_conflicts:
+        if conflict.startswith(STREAMLINE_PAIR_AMBIGUITY):
+            line = f"DLSS evidence conflict: {conflict}"
+            return None if line in report.warnings else line
+    return None
+
+
 def evidence_lines(game: Game, report: CompatReport) -> list[str]:
     """A fresh tooltip/detail snapshot sourced solely from game and report data."""
     lines = [f"Tier: {report.tier.label}", f"API: {api_label(report)}",

@@ -19,6 +19,7 @@ from .. import fginput, fgpreference, ini as ini_mod
 from ..context import Context
 from ..manifest import FILE_COMPONENTS
 from ..models import Game
+from ..presenters import pair_conflict_warning
 from .common import require_exe
 
 LIVE = "live"
@@ -106,6 +107,29 @@ def _live_token(exe_dir) -> str | None:
     if not path.is_file():
         return None
     return ini_mod.Ini(ini_mod.read_text(path)).get("FrameGen", "FGInput")
+
+
+def pair_warning(ctx: Context, game: Game, report) -> str | None:
+    """The duplicate Streamline-pair warning for this game's live or recorded FG input.
+
+    Read-only. Live wins over the recorded choice, matching `fgpreference`; a native-FSR
+    default stays quiet.
+    """
+    if game.exe is None:
+        return None
+    if not any(c.startswith(fginput.STREAMLINE_PAIR_AMBIGUITY) for c in report.evidence_conflicts):
+        return None
+    try:
+        live = _live_token(game.exe.parent)
+    except (OSError, ValueError, UnicodeError):
+        live = None
+    try:
+        state = ctx.state(game.exe.parent)
+    except (OSError, ValueError, TypeError, KeyError):
+        state = None
+    recorded = state.options.get("fg_input") if state else None
+    selected = fginput.normalize_input(live) or fginput.normalize_input(recorded)
+    return pair_conflict_warning(report, selected)
 
 
 def _versions(ctx: Context, state) -> tuple[dict[str, str], str]:

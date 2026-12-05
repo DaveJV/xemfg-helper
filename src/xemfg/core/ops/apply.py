@@ -22,6 +22,7 @@ from ..models import Game, Tier
 from ..mods import KIND_LABELS, cyboman_build
 from ..plan import Plan, TextChange
 from ..platform import dll_override_name
+from ..presenters import pair_conflict_warning
 from ..registry import Entry, Registry
 from ..state import STATE_DIR, GameState, IniState, LaunchState, ManagedFile, now
 from .common import (ConflictError, OpError, conflict_message, free_proxies, proxy_owner, require_exe,
@@ -325,12 +326,7 @@ def _dlss_pair_conflict(report, decision: fginput.Decision) -> str | None:
     """
     if any(fginput.STREAMLINE_PAIR_AMBIGUITY in b for b in decision.blockers):
         return None
-    for conflict in report.evidence_conflicts:
-        if not conflict.startswith(fginput.STREAMLINE_PAIR_AMBIGUITY):
-            continue
-        line = f"DLSS evidence conflict: {conflict}"
-        return None if line in report.warnings else line
-    return None
+    return pair_conflict_warning(report, fginput.DLSSG)
 
 
 def _resolve_gpu_hint(ctx: Context, req: Request, game: Game,

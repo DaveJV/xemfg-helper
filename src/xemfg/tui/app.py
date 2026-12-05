@@ -24,7 +24,7 @@ from ..core.context import Context, RootError
 from ..core.gpu import GpuChoice
 from ..core.manifest import ManifestError
 from ..core.models import Game, Tier
-from ..core.ops import apply
+from ..core.ops import apply, fgstatus
 from ..core.ops.common import OpError
 from ..core.migrate import describe_fsr4
 from ..core.plan import Plan
@@ -775,7 +775,9 @@ class XemfgApp(App):
             else:
                 field("Installed", "no")
             field("Launcher", f"{g.source.value}" + ("" if g.launch_target else " (set the launch option yourself)"))
+            pair = fgstatus.pair_warning(self.ctx, g, r)
             items = [(x, "foreground") for x in r.reasons[1:]] + [(x, "warning") for x in r.warnings] + \
+                ([(pair, "warning")] if pair else []) + \
                 [(x, "foreground-muted") for x in r.flags]
             bullets(items)
             body.rstrip()
