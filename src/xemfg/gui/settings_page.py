@@ -106,7 +106,7 @@ class SettingsPage(QWidget):
         self.target_display = QComboBox()
         self.target_display.setAccessibleName("Display for automatic DMFG target")
         self.target_vrr = QComboBox()
-        for label, value in (("Detect driver state", "auto"), ("VRR On (override)", "on"), ("VRR Off (override)", "off")):
+        for label, value in (("Auto", "auto"), ("VRR On (override)", "on"), ("VRR Off (override)", "off")):
             self.target_vrr.addItem(label, value)
         self.target_vrr.setAccessibleName("VRR state override")
         self.target_info = self._muted()

@@ -91,6 +91,8 @@ def test_amd_gui_settings_and_custom_target(qtbot,monkeypatch):
     settings=SettingsSnapshot(dmfg_mode="auto",displays=(Display("Test",180,None,primary=True),))
     page.show_settings(settings)
     assert not page.dmfg.isEnabled()
+    assert page.target_vrr.itemText(page.target_vrr.findData("auto"))=="Auto"
+    assert page.values()["target_vrr"]=="auto"
     assert "171 FPS" in page.target_info.text() and "Unknown" in page.target_info.text()
     page.target_vrr.setCurrentIndex(page.target_vrr.findData("off"))
     assert "180 FPS" in page.target_info.text()
