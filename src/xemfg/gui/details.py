@@ -124,7 +124,7 @@ class GameDetails(QFrame):
         row.addLayout(col, 1)
         self.show_game(None)
 
-    def show_game(self, game: GameEntry | None, failure: str = "") -> None:
+    def show_game(self, game: GameEntry | None, failure: str = "", *, pending: bool = False) -> None:
         if game is None:
             self.portrait.clear()
             self.name.setText("No game selected")
@@ -151,11 +151,11 @@ class GameDetails(QFrame):
         self.optiscaler.setText(game.optiscaler.summary)
         detail = game.optiscaler.detail
         self.optiscaler.setToolTip("" if "\n" in detail else plain_tooltip(detail))  # long output: see Details
-        self._show_status(game, failure)
+        self._show_status(game, failure, pending)
 
-    def _show_status(self, game: GameEntry, failure: str) -> None:
+    def _show_status(self, game: GameEntry, failure: str, pending: bool) -> None:
         setup = game.setup
-        title, tone = f"{game.readiness_label}: {setup.headline}", setup.state
+        title, tone = f"{game.readiness_label(pending=pending)}: {setup.headline}", setup.state
         if failure and setup.state in (REVIEW, UNCHECKED):  # a clean scan must not outrank a refused change
             title, tone = "Last attempt did not complete", CAUTION
         self.status_title.setText(title)

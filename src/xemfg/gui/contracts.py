@@ -183,13 +183,22 @@ class GameEntry:
                 return self.setup.label
             return {"current": "Up to date", "available": "Update available"}.get(
                 self.optiscaler.update, "Update status unknown")
-        return self.readiness_label
+        return self.readiness_label()
 
-    @property
-    def readiness_label(self) -> str:
-        """Visible setup-check label; only uninstalled review-ready games are ready to install."""
-        if self.setup.state == REVIEW and not self.optiscaler.installed:
-            return "Ready to install"
+    def readiness_label(self, *, pending: bool = False) -> str:
+        """Visible setup-check label; only uninstalled review-ready games are ready to install.
+
+        A managed install whose scan is clean and whose components are verified against the known
+        versions is already installed, not a preview. Unapplied configuration edits keep the preview
+        wording, and an available or unverified update never claims the install is up to date.
+        """
+        if self.setup.state == REVIEW:
+            if not self.optiscaler.installed:
+                return "Ready to install"
+            if pending:
+                return "Ready to preview"
+            if self.optiscaler.update == "current":
+                return "Installed and up to date"
         return self.setup.label
 
     @property

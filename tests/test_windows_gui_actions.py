@@ -81,6 +81,24 @@ def test_native_apply_cancel_then_apply_restore(nat, tmp_path, ui_window, qtbot)
     assert "Restore original files" in prompts[-1]
 
 
+def test_native_apply_banner_reports_installed_and_up_to_date(nat, tmp_path, ui_window, qtbot):
+    """A successful Apply and rescan reports the managed install, not a preview; edits restore preview."""
+    window, worker, game, ev = native_window(nat, tmp_path, ui_window)
+    window.confirm_prompt = lambda text: True
+    window.config.apply.click()
+    finish(qtbot, window)
+    assert window.state.selected.optiscaler.installed
+    assert window.details.status_title.text().startswith("Installed and up to date:")
+    applied = window.state.draft(game.key).frame_generation
+    other = next(o.value for o in window.state.selected.frame_generation_options if o.value != applied)
+    window.state.set_draft(game.key, "frame_generation", other)
+    window._refresh_selected()
+    assert window.details.status_title.text().startswith("Ready to preview:")
+    window.state.restore(game.key)
+    window._refresh_selected()
+    assert window.details.status_title.text().startswith("Installed and up to date:")
+
+
 def test_native_rejects_changed_after_preview_and_rescans(nat, tmp_path, ui_window, qtbot):
     window, worker, game, ev = native_window(nat, tmp_path, ui_window)
     foreign = game.exe.parent / "dxgi.dll"

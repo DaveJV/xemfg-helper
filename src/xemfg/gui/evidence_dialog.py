@@ -65,7 +65,7 @@ def evidence_review(game: GameEntry, failure: str = "") -> PlanReview:
     else:
         state = READY
     return PlanReview(action="evidence", heading=game.title, sentence=ESTIMATE_NOTE, state=state,
-                      state_label=game.readiness_label, impact=setup.headline, groups=tuple(groups),
+                      state_label=game.readiness_label(), impact=setup.headline, groups=tuple(groups),
                       confirm_label="", technical=evidence_text(game, failure))
 
 

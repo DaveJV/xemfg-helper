@@ -321,7 +321,7 @@ class MainWindow(QMainWindow):
         s = self.state
         game = s.selected
         key = game.key if game else None
-        self.details.show_game(game, self._failure_for(key))
+        self.details.show_game(game, self._failure_for(key), pending=s.is_dirty(key))
         self.config.show_game(game, s.draft(key) if key else None, s.gpu, fsr4_visible(s.gpu, game),
                               s.is_dirty(key), "" if self.demo or (game and game.write_enabled) else NO_WRITES)
         adoptable = bool(not self.demo and game and game.write_enabled and game.optiscaler.adoptable)

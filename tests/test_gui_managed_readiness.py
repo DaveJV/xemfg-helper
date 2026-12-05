@@ -46,6 +46,35 @@ def test_managed_readiness_presentation(qtbot, game, label):
         assert "Last operation failed" in detail.status_body.text()
 
 
+def test_managed_banner_reports_an_installed_current_setup_not_a_preview(qtbot):
+    game = cases()[0][0]
+    assert game.readiness_label() == "Installed and up to date"
+    assert game.readiness_label(pending=True) == "Ready to preview"
+    detail = GameDetails()
+    qtbot.addWidget(detail)
+    detail.show_game(game)
+    assert detail.status_title.text().startswith("Installed and up to date:")
+    detail.show_game(game, pending=True)  # unapplied edits keep the preview wording
+    assert detail.status_title.text().startswith("Ready to preview:")
+    detail.show_game(game, failure="Last operation failed")  # a failed attempt never reads as success
+    assert detail.status_title.text() == "Last attempt did not complete"
+    blocked = cases()[3][0]
+    assert blocked.readiness_label() == "Blocked"
+    detail.show_game(blocked)
+    assert detail.status_title.text().startswith("Blocked:")
+
+
+@pytest.mark.parametrize("update", ["available", ""])
+def test_managed_banner_never_claims_an_unverified_install_is_up_to_date(qtbot, update):
+    game = replace(cases()[0][0], optiscaler=replace(cases()[0][0].optiscaler, update=update))
+    assert game.readiness_label() == "Ready to preview"
+    detail = GameDetails()
+    qtbot.addWidget(detail)
+    detail.show_game(game)
+    assert not detail.status_title.text().startswith("Installed and up to date")
+    assert detail.status_title.text().startswith("Ready to preview:")
+
+
 @pytest.mark.parametrize("statuses,unverified,expected", [
     (("current",), (), "current"),
     (("current", "pinned"), (), "current"),

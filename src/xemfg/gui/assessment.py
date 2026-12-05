@@ -291,7 +291,7 @@ def failure_message(error: str, blocked: bool) -> str:
 def details_text(game: GameEntry, failure: str = "") -> str:
     """Everything known about one game as selectable literal text: summary first, raw output last."""
     compat, setup = game.compatibility, game.setup
-    lines = [f"Setup: {game.readiness_label}", f"  {setup.headline}"]
+    lines = [f"Setup: {game.readiness_label()}", f"  {setup.headline}"]
     for issue in setup.issues:
         if issue.text != setup.headline:
             lines.append(f"  {MARKS[issue.kind]} {issue.text}")
