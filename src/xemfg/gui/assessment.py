@@ -24,6 +24,7 @@ _ORDER = {kind: i for i, (kind, _) in enumerate(SECTIONS)}
 
 ESTIMATE_NOTE = ("Compatibility is estimated from the game's files. It does not guarantee that frame "
                  "generation will work with your game version, driver or settings.")
+_STREAMLINE_PAIR_AMBIGUITY = "more than one game-local Streamline pair candidate"
 
 
 def api_names(apis) -> tuple[str, ...]:
@@ -67,10 +68,18 @@ def summary(game, report) -> str:
 
 
 def facts(game, report, *, managed: bool = False, manual_xemfg: bool = False,
-          default_proxy: str = "dxgi.dll", mod_labels=None) -> tuple[EvidenceItem, ...]:
-    """The report as typed, readable facts: blockers first, then warnings, support, information, gaps."""
+          default_proxy: str = "dxgi.dll", mod_labels=None,
+          selected_input: str | None = None) -> tuple[EvidenceItem, ...]:
+    """The report as typed, readable facts: blockers first, then warnings, support, information, gaps.
+
+    `selected_input` is the frame-generation input the game would use now (live INI or the
+    recommended default). Duplicate Streamline copies are technical detail unless that input is
+    the DLSS/Streamline route, which needs one unique pair.
+    """
     labels = mod_labels or {}
     out: list[EvidenceItem] = []
+    selected = selected_input or report.fg_input
+    native_fs = str(selected or "").strip().casefold() in ("fsrfg", "fsrfg30")
 
     def add(kind: str, text: str, next_step: str = "", affects_setup: bool = True) -> None:
         out.append(EvidenceItem(text, kind, next_step, affects_setup))
@@ -150,6 +159,8 @@ def facts(game, report, *, managed: bool = False, manual_xemfg: bool = False,
                 "Check the preview carefully before replacing a manual install." if same else
                 f"Applying is refused while your default loader is {default_proxy}.")
     for conflict in report.evidence_conflicts:
+        if native_fs and conflict.startswith(_STREAMLINE_PAIR_AMBIGUITY):
+            continue  # the selected native FSR input does not need a unique Streamline pair
         add(WARNING, f"Conflicting DLSS information: {conflict}", affects_setup=False)
     for warning in report.warnings:
         if warning.startswith(("DLSS evidence conflict:", "anti-cheat files detected")):

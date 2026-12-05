@@ -17,6 +17,7 @@ from xemfg.gui.contracts import (BLOCKED, BLOCKER, CAUTION, CHOOSE, FOUND, INFO,
                                  UNSUPPORTED, WARNING, Compatibility, EvidenceItem, GameEntry, OptiScalerStatus)
 
 from fakes import RESHADE_DLL, TIER_FILES
+from fakepe import make_dll
 from test_windows_dll_loading import make_pe
 
 DX12 = make_pe(imports=("d3d12.dll", "dxgi.dll"))
@@ -133,6 +134,76 @@ def test_evidence_conflicts_are_warnings(tmp_path):
     report.evidence = report.evidence.__class__(**{**report.evidence.__dict__, "conflicts": ("two versions",)})
     item = next(i for i in assessment.facts(game, report) if "two versions" in i.text)
     assert item.kind == WARNING
+
+
+def duplicate_streamline_files():
+    files = dict(TIER_FILES["native"])
+    files.update({
+        "nvngx_dlssg.dll": make_dll("310.2.0.0"),
+        "sl.interposer.dll": make_dll("2.4.0.0"),
+        "sl.dlss_g.dll": make_dll("2.4.0.0"),
+        "sl.common.dll": make_dll("2.4.0.0"),
+        "bin/sl.interposer.dll": make_dll("2.4.0.0"),
+    })
+    return files
+
+
+PAIR = "more than one game-local Streamline pair candidate"
+
+
+def test_native_fsr_duplicate_streamline_pairs_are_technical_only(tmp_path):
+    game = folder(tmp_path, files=duplicate_streamline_files())
+    report = analyze(game)
+    assert report.tier == "native-fg" and report.fg_input == "FSRFG"
+    assert any(PAIR in c for c in report.evidence_conflicts)
+    assert not any(PAIR in w for w in report.warnings)
+
+    compat = production.game_compatibility(SimpleNamespace(), game, report, selected_input="FSRFG")
+    assert not any(PAIR in i.text for i in compat.evidence)
+    assert any(PAIR in line for line in compat.technical)  # kept as diagnostic detail
+    setup = assessment.readiness(game, compat, mode="live")
+    assert setup.state == REVIEW and "Streamline pair" not in setup.headline
+
+    # Without an explicit selection the report's native FSR input is authoritative.
+    assert not any(PAIR in i.text for i in assessment.facts(game, report))
+
+
+def test_native_fsr_keeps_other_streamline_conflicts_as_warnings(tmp_path):
+    files = duplicate_streamline_files()
+    files.pop("bin/sl.interposer.dll")
+    files["sl.common.dll"] = make_dll("1.5.0.0")
+    game = folder(tmp_path, files=files)
+    report = analyze(game)
+    assert report.tier == "native-fg"
+    assert any("different Streamline majors" in w or "Streamline major 1" in w for w in report.warnings)
+    assert any("Streamline major 1" in i.text and i.kind == WARNING for i in assessment.facts(game, report))
+
+
+def test_dlss_route_keeps_the_duplicate_streamline_pair_warning(tmp_path):
+    game = folder(tmp_path, files=duplicate_streamline_files())
+    report = analyze(game)
+
+    compat = production.game_compatibility(SimpleNamespace(), game, report, selected_input="DLSSG")
+    item = next(i for i in compat.evidence if PAIR in i.text)
+    assert item.kind == WARNING
+
+    from xemfg.core import fginput as fg
+    decision = fg.evaluate(report.evidence, fg.gpu_hint(0x10DE))
+    assert decision.dlssg_support == "manual"
+    assert any(PAIR in warning for warning in decision.warnings)
+
+
+def test_dlssg_only_game_still_warns_about_duplicate_streamline_pairs(tmp_path):
+    game = folder(tmp_path, files={
+        "nvngx_dlssg.dll": make_dll("310.2.0.0"),
+        "sl.interposer.dll": make_dll("2.4.0.0"),
+        "sl.dlss_g.dll": make_dll("2.4.0.0"),
+        "bin/sl.interposer.dll": make_dll("2.4.0.0"),
+    })
+    report = analyze(game)
+    assert report.tier == "dlssg-only" and report.fg_input is None
+    assert any(PAIR in w for w in report.warnings)
+    assert any(PAIR in i.text and i.kind == WARNING for i in assessment.facts(game, report))
 
 
 def review(blockers=(), process="not_running", launcher="not_applicable"):

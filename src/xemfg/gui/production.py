@@ -33,7 +33,8 @@ _INPUT_FROM_EVIDENCE = {"fsrfg": "FSRFG", "fsr30fg": "FSRFG30", "dlssg": "DLSSG"
 DMFG_TARGETS = (171, 144, 120)  # 171 is xemfg's --dmfg-target default
 
 
-def game_compatibility(ctx, game, report, *, manual_xemfg: bool = False):
+def game_compatibility(ctx, game, report, *, manual_xemfg: bool = False,
+                       selected_input: str | None = None):
     """Typed, readable facts from the report; the raw scan lines are kept for the details dialog."""
     from ..core.mods import KIND_LABELS
 
@@ -41,7 +42,7 @@ def game_compatibility(ctx, game, report, *, manual_xemfg: bool = False):
     managed = bool(state(game.exe.parent)) if callable(state) and game.exe else False
     default_proxy = str(getattr(getattr(ctx, "config", None), "default_proxy", "dxgi.dll") or "dxgi.dll")
     return assessment.compatibility(game, report, evidence_lines(game, report), managed=managed,
-                                    manual_xemfg=manual_xemfg,
+                                    manual_xemfg=manual_xemfg, selected_input=selected_input,
                                     default_proxy=default_proxy, mod_labels=KIND_LABELS)
 
 

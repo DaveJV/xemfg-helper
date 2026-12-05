@@ -184,7 +184,8 @@ class ReadOnlyContext:
                 self._context, game, report, dmfg if ready else (),
                 production.input_options(report, ready), game_fsr4, auto)
             compatibility = production.game_compatibility(
-                self._context, game, report, manual_xemfg=managed.manual_xemfg)
+                self._context, game, report, manual_xemfg=managed.manual_xemfg,
+                selected_input=current.fg_input if current else None)
             game_dmfg = production.with_live_target(dmfg, current.frame_generation if current else None)
             entries.append(GameEntry(
                 key=str(game.key), title=str(game.title), apis=production.assessment.api_names(report.graphics_api),

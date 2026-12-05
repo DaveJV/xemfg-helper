@@ -6,7 +6,8 @@ import struct
 from pathlib import Path
 
 from . import ini as ini_mod
-from .fginput import DLSS_FG, DLSS_SR, DllVersion, FgEvidence, StreamlineEvidence, with_conflicts
+from .fginput import (DLSS_FG, DLSS_SR, FSRFG, FSRFG30, DllVersion, FgEvidence, StreamlineEvidence,
+                      STREAMLINE_PAIR_AMBIGUITY, with_conflicts)
 from .models import CompatReport, ForeignProxy, Game, Tier
 from .mods import classify, cyboman_build, optiscaler_version
 from .peversion import pe_file_version
@@ -277,8 +278,6 @@ def analyze(game: Game, optiscaler_hashes: set[str] | None = None,
         version_bits.append(f"Streamline SDK {evidence.streamline.version}")
     if version_bits:
         r.flags.append("; ".join(version_bits))
-    for conflict in evidence.conflicts:
-        r.warnings.append(f"DLSS evidence conflict: {conflict}")
 
     # --- proxies already present in the exe folder
     for name in (*PROXY_NAMES, *OTHER_PROXY_NAMES):
@@ -330,6 +329,13 @@ def analyze(game: Game, optiscaler_hashes: set[str] | None = None,
             r.fg_input = "FSRFG30"
         elif any(i in r.inputs for i in ("dlss", "xess", "fsr31")):
             r.fg_input = "Upscaler"
+    native_fs = r.tier == Tier.NATIVE_FG and r.fg_input in (FSRFG, FSRFG30)
+    for conflict in evidence.conflicts:
+        if native_fs and conflict.startswith(STREAMLINE_PAIR_AMBIGUITY):
+            # The game's own FSR input does not select the Streamline pair. Keep the duplicate-copy
+            # observation in the evidence/technical lines instead of raising a DLSS warning.
+            continue
+        r.warnings.append(f"DLSS evidence conflict: {conflict}")
     if "vulkan" in r.graphics_api and "d3d12" not in r.graphics_api and r.installable:
         r.warnings.append("Vulkan game: XeFG works only with dashdogy's OptiScaler build")
 

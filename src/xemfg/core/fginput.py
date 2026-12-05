@@ -61,6 +61,10 @@ STREAMLINE_UNCERTAIN = "uncertain"
 STREAMLINE_CONTRADICTORY = "contradictory"
 STREAMLINE_ABSENT = "absent"
 
+# Several game-local copies of the interposer/plugin pair. Only the DLSS/Streamline route needs one
+# unique pair, so callers may keep this as diagnostic detail when another input is selected.
+STREAMLINE_PAIR_AMBIGUITY = "more than one game-local Streamline pair candidate"
+
 DLSSG_ABSENT = "absent"
 DLSSG_AUTOMATIC = "automatic"
 DLSSG_MANUAL = "manual"
@@ -350,7 +354,7 @@ def streamline_integration(evidence: FgEvidence) -> StreamlineIntegration:
     if len(interposers) != 1 or len(plugins) != 1:
         copies = ", ".join(p.path or p.name for p in (*interposers, *plugins))
         return StreamlineIntegration(STREAMLINE_UNCERTAIN, reasons=(
-            f"more than one game-local Streamline pair candidate ({copies})",))
+            f"{STREAMLINE_PAIR_AMBIGUITY} ({copies})",))
     interposer, plugin = interposers[0], plugins[0]
     if interposer.directory != plugin.directory:
         return StreamlineIntegration(STREAMLINE_UNCERTAIN, interposer, plugin, reasons=(
