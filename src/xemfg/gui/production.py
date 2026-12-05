@@ -446,11 +446,105 @@ def validate_settings(change, ctx=None) -> dict:
     return values
 
 
+COMPONENT_LABELS = {
+    "mfgu": "MFG Unlocker (XeMFG component)",
+    "optiscaler": "dashdogy OptiScaler (component)",
+    "nightly": "OptiScaler nightly (component)",
+    "cyboman": "cyboman FSR4 (component)",
+    "fsr4": "FSR4 DLL (component)",
+}
+_COMPONENT_ORDER = ("mfgu", "optiscaler", "nightly", "cyboman")
+
+
+def _component_release(ctx, component: str, latest) -> tuple[str, str, str]:
+    """(installed, available, status) for one manifest-level component."""
+    current = ctx.manifest.current_set
+    if component == "cyboman":
+        have = current.cyboman_tag
+        avail = latest.cyboman_tag if latest is not None else ""
+    else:
+        have = current.files[component].tag
+        avail = latest.files[component].tag if latest is not None else ""
+    if not avail:
+        return have, "unknown", "info"
+    return have, avail, "current" if have == avail else "update"
+
+
+def live_status(ctx, app_version: str):
+    """Live upstream discovery for the Updates page, plus each managed install's comparison.
+
+    Read-only: it resolves releases in memory and never saves the manifest or changes a
+    game. ``available`` is true only when upstream was actually read.
+    """
+    from .contracts import LocalStatus, UpdateItem
+
+    details = [f"XeMFG Helper (application): {app_version}"]
+    try:
+        from ..core.ops.check import check
+
+        result = check(ctx)
+    except Exception as exc:  # an unreadable check is reported, never shown as current
+        details.append(f"Upstream check failed: {type(exc).__name__}: {exc}")
+        return LocalStatus(False, "Upstream component releases could not be read. Nothing was changed.",
+                           tuple(details), app_version=app_version,
+                           error=f"{type(exc).__name__}: {exc}", live=False)
+
+    latest = result.latest
+    upstream = []
+    for component in _COMPONENT_ORDER:
+        try:
+            have, avail, status = _component_release(ctx, component, latest)
+        except Exception as exc:
+            details.append(f"{COMPONENT_LABELS[component]}: could not compare ({exc})")
+            continue
+        upstream.append(UpdateItem(component, COMPONENT_LABELS[component], have, avail, status,
+                                   version=avail if status == "update" else ""))
+        if status == "update":
+            details.append(f"{COMPONENT_LABELS[component]}: known {have}; available {avail}")
+        elif avail != "unknown":
+            details.append(f"{COMPONENT_LABELS[component]}: {have} (current upstream release)")
+
+    games = []
+    for game in result.games:
+        for row in game.rows:
+            if row.component not in _COMPONENT_ORDER:
+                continue
+            if row.status == "current" and row.installed == row.newest:
+                continue
+            games.append(UpdateItem(
+                row.component, COMPONENT_LABELS.get(row.component, row.component), row.installed,
+                row.newest, row.status, version=row.newest if row.status == "update" else "",
+                game_key=game.key, game_title=game.title))
+    details.append("MFG Unlocker is a separate XeMFG component; its version is not the XeMFG Helper "
+                   "application version.")
+    if result.latest is None:
+        details.append(f"Comparing with the local manifest because upstream could not be read: {result.error}")
+    else:
+        details.append(f"Upstream pairing: MFG Unlocker {result.latest.mfgu_version}, "
+                       f"OptiScaler {result.latest.optiscaler.tag}, nightly {result.latest.nightly.tag}")
+
+    actionable = sum(1 for item in games if item.status == "update")
+    upstream_updates = sum(1 for item in upstream if item.status == "update")
+    updates = actionable or upstream_updates
+    if result.latest is None:
+        summary = "Upstream component releases could not be read. Showing the local manifest only."
+    elif not result.games:
+        summary = ("Upstream checked. No managed game is recorded yet." if not updates else
+                   f"Upstream checked. {updates} component update{'s' if updates != 1 else ''} available.")
+    elif not updates:
+        summary = "Upstream checked. Installed components match the latest releases."
+    else:
+        summary = f"Upstream checked. {updates} component update{'s' if updates != 1 else ''} available."
+    return LocalStatus(result.latest is not None, summary, tuple(details), app_version=app_version,
+                       upstream=tuple(upstream), games=tuple(games), error=result.error or "",
+                       live=result.latest is not None)
+
+
 def local_status(ctx, app_version: str):
     """Real local metadata for the Updates page; explicit unavailable state when it cannot be read."""
     from .contracts import LocalStatus
 
-    details = [f"XeMFG Helper: {app_version}"]
+    details = [f"XeMFG Helper (application): {app_version}"]
     try:
         paths = getattr(ctx, "paths", None)
         config_file = getattr(paths, "config_file", None) if paths is not None else None
@@ -477,8 +571,9 @@ def local_status(ctx, app_version: str):
                            (*details, f"{type(exc).__name__}: {exc}"))
     return LocalStatus(
         True,
-        "Local metadata only. These are the versions this copy of XeMFG Helper knows about.",
+        "Local metadata only. Select Refresh to check component releases upstream.",
         tuple(details),
+        app_version=app_version,
     )
 
 

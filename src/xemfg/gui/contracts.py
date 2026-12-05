@@ -253,12 +253,45 @@ class SettingsSnapshot:
 
 
 @dataclass(frozen=True)
+class UpdateItem:
+    """One component's installed and available release, or one game's row for it.
+
+    ``component`` is the manifest component name; ``label`` names the upstream
+    project so the MFG Unlocker component is never mistaken for this application's
+    own version. ``version`` is the manifest token an explicit update would install.
+    """
+
+    component: str
+    label: str
+    installed: str
+    available: str
+    status: str  # current | update | pinned | info
+    version: str = ""  # manifest version token when status is update
+    game_key: str = ""
+    game_title: str = ""
+
+
+@dataclass(frozen=True)
+class UpdateRequest:
+    """One explicit component update chosen from the Updates page."""
+
+    key: str
+    component: str
+    version: str
+
+
+@dataclass(frozen=True)
 class LocalStatus:
-    """Read-only local metadata for the Updates page. Never an online update claim."""
+    """Read-only metadata for the Updates page; ``live`` marks a checked upstream result."""
 
     available: bool
     summary: str
     details: tuple[str, ...] = ()
+    app_version: str = ""
+    upstream: tuple[UpdateItem, ...] = ()
+    games: tuple[UpdateItem, ...] = ()
+    error: str = ""
+    live: bool = False
 
 
 @dataclass(frozen=True)

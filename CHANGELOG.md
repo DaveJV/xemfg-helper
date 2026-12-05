@@ -2,6 +2,8 @@
 
 ## 0.4.0-beta.3 - unreleased
 
+- Add live upstream component discovery to the Updates page: Refresh compares each managed game's installed and available releases, and offers explicit per-component updates that preserve its recorded settings.
+- Name MFG Unlocker as a XeMFG component, separate from the XeMFG Helper application version; v1.7.3 is the MFG Unlocker release, not an app version.
 - Detect OpenFG.asi in the official plugins folder beside the game executable and in a custom `[Plugins] Path`, so install, adoption and automatic import refuse it and late arrival is caught before any write.
 - Keep static loader-import evidence out of installation eligibility and user-facing warnings; a loader the executable does not import directly remains optional diagnostic detail. Definite conflicts (KnownDLL, bitness, payload, OpenFG or ownership) still refuse.
 

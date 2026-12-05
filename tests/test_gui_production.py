@@ -534,7 +534,7 @@ def test_only_the_expected_config_operations_exist():
     from xemfg.gui.bridge import ReadOnlyContext
     from xemfg.gui.core_worker import CONFIG_OPERATIONS, READ_OPERATIONS
 
-    assert set(READ_OPERATIONS) == {"scan", "report"}
+    assert set(READ_OPERATIONS) == {"scan", "report", "check_updates"}
     assert set(CONFIG_OPERATIONS) == {"add_root", "remove_root", "add_game", "set_executable", "save_settings"}
     for name in ("apply", "install", "uninstall", "launch", "set_proton_overrides", "repair", "update"):
         assert not hasattr(ReadOnlyContext, name)
@@ -548,15 +548,16 @@ def test_updates_page_reports_local_metadata_without_an_update_claim(env, qtbot,
     page = window.settings_page.updates_section
     assert "Local metadata only" in page.summary.text()
     details = page.details_text()
+    assert "XeMFG Helper (application):" in details
     assert "Newest known OptiScaler (dashdogy): o1" in details
     assert "Newest known OptiScaler nightly: n1" in details
     assert "set-a" in details
-    assert "does not check, download or install updates" in page.note.text()
+    assert "Refresh reads the latest component releases" in page.note.text()
     assert "update available" not in (page.summary.text() + details).lower()
-    # Refreshing is a read-only rescan that returns the same local facts.
+    # Refreshing is read-only; this fake context cannot reach upstream, so it says so.
     window.settings_page.updates_section.refresh.click()
     finish(qtbot, window)
-    assert "Local metadata only" in window.settings_page.updates_section.summary.text()
+    assert "could not be read" in window.settings_page.updates_section.summary.text()
 
 
 def test_updates_section_lives_in_settings_and_keeps_its_refresh_action(env, qtbot):
@@ -566,7 +567,7 @@ def test_updates_section_lives_in_settings_and_keeps_its_refresh_action(env, qtb
     assert window.pages.count() == 2 and window.pages.widget(1) is settings
     assert settings.updates.isVisibleTo(settings)
     assert settings.updates_section.refresh.isEnabled()
-    assert "does not check, download or install updates" in settings.updates_section.note.text()
+    assert "Refresh reads the latest component releases" in settings.updates_section.note.text()
 
     window.title_bar.tabs.button(1).click()
     assert window.pages.currentWidget() is settings

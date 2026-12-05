@@ -483,7 +483,7 @@ class SettingsPage(QWidget):
         self.updates = self._panel()
         col = self.updates.layout()
         col.addLayout(self._card_title(
-            "Updates", "Local, read-only metadata. Nothing is downloaded or installed here."))
+            "Updates", "Checks component releases upstream. Nothing changes until you confirm an update."))
         self.updates_section = UpdatesSection()
         col.addWidget(self.updates_section)
         return self.updates

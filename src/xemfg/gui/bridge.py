@@ -207,6 +207,11 @@ class ReadOnlyContext:
         """A fresh scan/report; no retained mutable game or report objects escape."""
         return self.scan(checkpoint, request)
 
+    def check_updates(self, checkpoint, request=None):
+        """Explicit Updates Refresh: read live upstream releases and compare them read-only."""
+        checkpoint()
+        return production.live_status(self._context, project_version())
+
     # ---------------------------------------------------------------- explicit configuration changes
 
     def _config(self):
@@ -368,3 +373,8 @@ class ReadOnlyContext:
         """Record a recognized manual XeMFG setup; only its metadata is written."""
         from .operations import execute
         return execute(self._context, self._ui, checkpoint, request, adopt=True)
+
+    def update_component(self, checkpoint, request=None):
+        """One explicitly chosen component update, previewed and confirmed like Apply."""
+        from .operations import execute_update
+        return execute_update(self._context, self._ui, checkpoint, request)

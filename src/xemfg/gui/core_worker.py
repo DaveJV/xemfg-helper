@@ -15,8 +15,8 @@ from ..core.review import CAUTION, ReviewRow, decision_review
 from .bridge import ReadOnlyContext, WritesBlocked
 from .diagnostics import log
 
-READ_OPERATIONS = ("scan", "report")
-GAME_OPERATIONS = ("apply_game", "restore_game", "adopt_game")
+READ_OPERATIONS = ("scan", "report", "check_updates")
+GAME_OPERATIONS = ("apply_game", "restore_game", "adopt_game", "update_component")
 CONFIG_OPERATIONS = ("add_root", "remove_root", "add_game", "set_executable", "save_settings")
 # Optional artwork integration. Every one is an explicit user action except local status reads.
 SGDB_OPERATIONS = ("sgdb_status", "sgdb_save_key", "sgdb_accept_key", "sgdb_validate_key", "sgdb_clear_key", "sgdb_set_opt_in",

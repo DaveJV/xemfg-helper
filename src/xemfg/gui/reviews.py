@@ -150,6 +150,32 @@ def _file_impact(plan, exe_dir) -> str:
     return ", ".join(parts) or "No game files change"
 
 
+def update_review(ctx, game, plan, *, label: str, current: str, target: str,
+                  message: str) -> PlanReview:
+    """The confirmation for one explicit component update; recorded game settings are preserved."""
+    exe_dir = game.exe.parent
+    state = ctx.state(exe_dir)
+    new = staged_state(plan)
+    backed_up = any(op.kind == "copy" and (exe_dir / ".xemfg" / "backups") in op.dest.parents
+                    for op in plan.ops)
+    return plan_review(
+        plan,
+        action="update",
+        heading=f"Update {label} for {game.title}?",
+        sentence="Close the game and its launcher, then confirm to replace the selected component.",
+        impact=(f"{_file_impact(plan, exe_dir)}. Your recorded per-game configuration is preserved."
+                + (" Originals are backed up first." if backed_up else "")),
+        current=(ReviewRow(label, current),),
+        new=(ReviewRow(label, target, f"Was {current}", INFO),),
+        preserved=(ReviewRow("Per-game configuration", "Unchanged",
+                             "Frame-generation input, Dynamic MFG target, FSR4 choice and spoofing stay recorded"),
+                   ReviewRow("Other game files", "Not changed")),
+        settings=_compare(state, new) if new else (),
+        confirm_label="Update component",
+        technical=technical_text(plan, message),
+    )
+
+
 def game_review(ctx, game, plan, *, action: str, message: str) -> PlanReview:
     """The confirmation screen for one apply, restore or adopt plan."""
     exe_dir = game.exe.parent

@@ -4,6 +4,7 @@ Demo data stays synthetic; real game actions use the corrected core backend.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
@@ -15,7 +16,8 @@ from PySide6.QtWidgets import (QBoxLayout, QDialog, QFileDialog, QHBoxLayout, QL
 from ..core.review import decision_review
 from . import frame
 from .assessment import failure_message
-from .contracts import GameChange, ExecutableChoice, GuiBackend, RenderGpu, SettingsChange, Snapshot
+from .contracts import (GameChange, ExecutableChoice, GuiBackend, LocalStatus, RenderGpu, SettingsChange,
+                        Snapshot)
 from .details import ConfigPanel, GameDetails
 from .diagnostics import log, log_path
 from .evidence_dialog import EvidenceDialog
@@ -123,7 +125,8 @@ class MainWindow(QMainWindow):
         self.title_bar.minimize_requested.connect(self.showMinimized)
         self.title_bar.maximize_toggled.connect(self._toggle_maximized)
         self.title_bar.close_requested.connect(self.close)
-        self.settings_page.updates_section.refresh_requested.connect(self.scan)
+        self.settings_page.updates_section.refresh_requested.connect(self.refresh_updates)
+        self.settings_page.updates_section.update_requested.connect(self._update_component)
         self.settings_page.save_requested.connect(self._save_settings)
         self.settings_page.add_root_requested.connect(self.add_library_folder)
         self.settings_page.remove_root_requested.connect(self._remove_root)
@@ -450,6 +453,17 @@ class MainWindow(QMainWindow):
         self._refresh_selected()
         self._refresh_status("Unapplied changes discarded")
 
+    def _update_component(self, request) -> None:
+        """One explicit component update from the Updates page; never automatic."""
+        key = str(getattr(request, "key", "") or "")
+        game = self.state.game(key)
+        if self.demo or self._closing or self._is_busy():
+            return
+        if game is None or not game.write_enabled:
+            self._refresh_status("Component updates are locked here; nothing was changed")
+            return
+        self._game_job("update_component", request)
+
     def _failure_for(self, key: str | None) -> str:
         return self._failures.get(key, ("", ""))[0]
 
@@ -520,6 +534,23 @@ class MainWindow(QMainWindow):
         self._auto_scan_pending = False
         self.scan()
 
+    def refresh_updates(self) -> None:
+        """Explicit Updates Refresh: read upstream releases; no manifest or game write."""
+        if self.demo:
+            self.settings_page.show_updates(self.state.snapshot.updates, demo=True, busy=False)
+            return
+        if self._closing or self._jobs:
+            return
+        try:
+            request = self.worker.submit("check_updates")
+        except RuntimeError as exc:
+            self._refresh_status(f"Could not check upstream: {exc}")
+            return
+        self._jobs[request] = "check_updates"
+        self._refresh_controls()
+        self._refresh_pages()
+        self._refresh_status("Checking upstream component releases…")
+
     def cancel_scan(self) -> None:
         if self._active is not None and not self._cancelling:
             self._cancelling = True
@@ -528,7 +559,22 @@ class MainWindow(QMainWindow):
 
     def _completed(self, outcome) -> None:
         operation = self._jobs.pop(outcome.request_id, None)
-        if operation in ("apply_game", "restore_game", "adopt_game"):
+        if operation == "check_updates":
+            if outcome.status == "ok" and outcome.report is not None:
+                self.state.snapshot = replace(self.state.snapshot, updates=outcome.report)
+                self.settings_page.show_updates(outcome.report, demo=False, busy=False)
+                self._refresh_status(outcome.report.summary)
+            else:
+                reason = outcome.error or outcome.status
+                status = LocalStatus(
+                    False, "Upstream component releases could not be read. Nothing was changed.",
+                    (f"Upstream check failed: {reason}",))
+                self.settings_page.show_updates(status, demo=False, busy=False)
+                self._refresh_status("Upstream check failed; nothing was changed")
+            self._refresh_controls()
+            self.settings_page.set_busy(self._is_busy())
+            return
+        if operation in ("apply_game", "restore_game", "adopt_game", "update_component"):
             self._active = None
             result = outcome.report
             reason = str(getattr(result, "message", "") or outcome.error or outcome.status)
@@ -647,7 +693,8 @@ class MainWindow(QMainWindow):
             self.worker.cancel(prompt.request_id)
             log.exception("Could not show the decision for request %s", prompt.request_id)
             reason = f"Could not show the decision: {exc}"
-            if self._jobs.get(prompt.request_id) in ("apply_game", "restore_game", "adopt_game"):
+            if self._jobs.get(prompt.request_id) in ("apply_game", "restore_game", "adopt_game",
+                                                      "update_component"):
                 self._failures[self._game_key] = (reason, str(exc))
             self._show_game_error(reason, str(exc))
         else:

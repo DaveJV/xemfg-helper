@@ -1,0 +1,187 @@
+"""Live upstream component discovery, the v1.7.3 MFG Unlocker release, and safe updates.
+
+The routes mirror the authoritative upstream facts verified on 2026-12-05:
+dashdogy/MFG-Unlocker v1.7.3 pairs with the unchanged mfgunlocker-v1.7.2
+OptiScaler build and nightly-20261122. It is a component release, not an
+XeMFG Helper application version.
+"""
+from __future__ import annotations
+
+import json
+
+from xemfg.core import manifest
+from xemfg.core.context import ScriptedUI
+from xemfg.core.ops import apply, components, install as install_ops
+from xemfg.core.ops.check import refresh
+from xemfg.core.upstream import parse_which_build
+
+from fakes import TIER_FILES, FakeFetcher
+from fakeset import make_ctx, setup_sets, sha, zipbytes
+
+GH = "https://github.com"
+API = "https://api.github.com/repos"
+RAW = "https://raw.githubusercontent.com"
+
+DOCS = """# MFG Unlocker
+
+## Which OptiScaler build
+
+MFG Unlocker V1.7.3 works with a current upstream OptiScaler 10 nightly,
+nightly-20261122 or newer.
+
+Our OptiScaler build is optional and unchanged for V1.7.3:
+[OptiScaler for MFG Unlocker V1.7.2](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2).
+
+## Next
+"""
+
+
+def live_routes() -> tuple[dict, bytes]:
+    mfgu_dll = b"MZ MFGUnlocker 1.7.3"
+    mfgu_zip = zipbytes({"MFGUnlocker.dll": mfgu_dll})
+    nightly_zip = zipbytes({"OptiScaler.dll": b"MZ OptiScaler nightly 20261122"})
+    sums = f"{sha(mfgu_zip).upper()}  MFGUnlocker-v1.7.3.zip\n{sha(mfgu_dll).upper()}  MFGUnlocker.dll\n"
+    routes = {
+        f"{API}/dashdogy/MFG-Unlocker/releases/latest": {"tag_name": "v1.7.3"},
+        f"{RAW}/dashdogy/MFG-Unlocker/v1.7.3/docs/optiscaler.md": DOCS,
+        f"{GH}/dashdogy/MFG-Unlocker/releases/download/v1.7.3/SHA256SUMS.txt": sums,
+        f"{GH}/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip": mfgu_zip,
+        f"{API}/dashdogy/OptiScaler/releases/tags/mfgunlocker-v1.7.2": {"assets": [
+            {"name": "OptiScaler.dll", "digest": "sha256:" + "a" * 64}]},
+        f"{API}/optiscaler/OptiScaler-nightly/releases/tags/nightly-20261122": {"assets": [
+            {"name": "OptiScaler_v10.0.0-pre1_20261122_ab1f3d49.7z",
+             "digest": "sha256:" + sha(nightly_zip)}]},
+        f"{GH}/optiscaler/OptiScaler-nightly/releases/download/nightly-20261122/"
+        "OptiScaler_v10.0.0-pre1_20261122_ab1f3d49.7z": nightly_zip,
+        f"{API}/optiscaler/OptiScaler-nightly/releases?per_page=30": [{"tag_name": "nightly-20261122"}],
+        f"{API}/zgauthier2000/fsr4-shader-performance-overrides/releases?per_page=30": [
+            {"tag_name": "dll-2026-11-22"}],
+        f"{API}/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/latest": {"tag_name": "v2.4.0"},
+        f"{GH}/zgauthier2000/fsr4-shader-performance-overrides/releases/download/dll-2026-11-22/"
+        "SHA256SUMS": (__import__("pathlib").Path(__file__).parent / "data/cy-sums.txt").read_text(),
+    }
+    return routes, mfgu_dll
+
+
+def installed_world(world, tmp_path):
+    """A managed game whose recorded per-game configuration must survive an update."""
+    _m, installed_fetcher = setup_sets(world)
+    root = world.faugus_game("g", "Game", tmp_path / "G", TIER_FILES["native"])
+    ctx = make_ctx(world, installed_fetcher)
+    game = ctx.resolve("Game")
+    assert install_ops.install(
+        ctx, game, apply.Request(fsr4="cyboman:exact-l", dmfg_target=144, fg_input="FSRFG"),
+        yes=True).ok
+    return root, game.key
+
+
+def test_v173_is_a_component_and_check_reports_it_live(world, tmp_path):
+    from xemfg.gui.production import live_status
+    from xemfg.version import project_version
+
+    routes, _ = live_routes()
+    root, key = installed_world(world, tmp_path)
+    ctx = make_ctx(world, FakeFetcher(routes))
+
+    assert parse_which_build(DOCS, "v1.7.3") == ("mfgunlocker-v1.7.2", "nightly-20261122")
+    report = live_status(ctx, project_version())
+
+    assert report.live and report.available and not report.error
+    mfgu = next(item for item in report.upstream if item.component == "mfgu")
+    assert mfgu.installed == "v-t1" and mfgu.available == "v1.7.3" and mfgu.status == "update"
+    assert "MFG Unlocker" in mfgu.label and "component" in mfgu.label.lower()
+    game_row = next(item for item in report.games
+                    if item.game_key == key and item.component == "mfgu")
+    assert game_row.version == "v1.7.3" and game_row.status == "update"
+    details = "\n".join(report.details)
+    assert f"XeMFG Helper (application): {project_version()}" in details
+    assert "MFG Unlocker (XeMFG component): known v-t1; available v1.7.3" in details
+    assert "not the XeMFG Helper application version" in details
+    assert "XeMFG v1.7.3" not in report.summary
+    assert "component update" in report.summary
+
+
+def test_unreachable_upstream_never_claims_an_update(world, tmp_path):
+    from xemfg.gui.production import live_status
+    from xemfg.version import project_version
+
+    installed_world(world, tmp_path)
+    report = live_status(make_ctx(world, FakeFetcher({})), project_version())
+
+    assert not report.live and not report.available and report.error
+    assert "could not be read" in report.summary
+    assert not any(item.status == "update" for item in report.upstream)
+    assert all(item.available in ("", "unknown") for item in report.upstream)
+    assert "v1.7.3" not in "\n".join(report.details)
+
+
+def test_explicit_update_preserves_per_game_configuration(world, tmp_path):
+    from xemfg.gui.contracts import UpdateRequest
+    from xemfg.gui.operations import execute_update
+
+    routes, mfgu_dll = live_routes()
+    root, key = installed_world(world, tmp_path)
+    ui = ScriptedUI()
+
+    class ReviewUI(ScriptedUI):
+        def confirm_review(self, review, message):
+            self.confirms.append(message)
+            return True
+
+    ui = ReviewUI()
+    ctx = make_ctx(world, FakeFetcher(routes), ui=ui)
+    refresh(ctx)
+    ctx.reload_manifest()
+    before = json.loads((root / ".xemfg/state.json").read_text())
+    options_before = before["options"]
+    ini_before = (root / "OptiScaler.ini").read_text()
+    fsr4_before = (root / "OptiScaler/amd_fidelityfx_upscaler_dx12.dll").read_bytes()
+
+    result = execute_update(ctx, ui, lambda: None, UpdateRequest(key, "mfgu", "v1.7.3"))
+
+    assert result.ok and result.written and "v1.7.3" in result.message
+    after = json.loads((root / ".xemfg/state.json").read_text())
+    assert after["options"] == options_before
+    assert after["components"]["mfgu"]["version"] == "v1.7.3"
+    assert after["components"]["nightly"]["version"] == "nightly-t1"
+    assert after["components"]["optiscaler"]["version"] == "mfgu-t1"
+    assert after["components"]["fsr4"]["version"] == "dll-t1"
+    assert (root / "OptiScaler/plugins/MFGUnlocker.asi").read_bytes() == mfgu_dll
+    assert (root / "OptiScaler.ini").read_text() == ini_before
+    assert (root / "OptiScaler/amd_fidelityfx_upscaler_dx12.dll").read_bytes() == fsr4_before
+    assert ui.confirms and "recorded frame-generation, target and FSR4 settings are preserved" in ui.confirms[-1]
+
+
+def test_updates_section_offers_only_explicit_component_updates(qtbot):
+    import pytest
+
+    pytest.importorskip("pytestqt")
+    from PySide6.QtWidgets import QPushButton
+    from xemfg.gui.contracts import LocalStatus, UpdateItem
+    from xemfg.gui.updates_page import UpdatesSection
+
+    section = UpdatesSection()
+    qtbot.addWidget(section)
+    item = UpdateItem("mfgu", "MFG Unlocker (XeMFG component)", "v1.7.2", "v1.7.3", "update",
+                      version="v1.7.3", game_key="faugus:g", game_title="Game")
+    status = LocalStatus(True, "Upstream checked. 1 component update available.",
+                         ("XeMFG Helper (application): 0.4.0-beta.3",), app_version="0.4.0-beta.3",
+                         upstream=(item,), games=(item,), live=True)
+    section.show_status(status)
+    assert "Upstream checked" in section.summary.text()
+    assert "XeMFG Helper (application): 0.4.0-beta.3" in section.details_text()
+    buttons = [b for b in section.update_rows.findChildren(QPushButton) if b.text() == "&Update"]
+    assert len(buttons) == 1 and buttons[0].isEnabled()
+    seen = []
+    section.update_requested.connect(seen.append)
+    buttons[0].click()
+    assert len(seen) == 1 and seen[0].key == "faugus:g"
+    assert seen[0].component == "mfgu" and seen[0].version == "v1.7.3"
+
+
+def test_bundled_component_and_app_versions_are_different_things():
+    from xemfg.version import project_version
+
+    m = manifest.Manifest.parse(manifest.bundled_text())
+    assert project_version().startswith("0.4.0")
+    assert m.current_set.mfgu_version == "v1.7.2"  # component data, not the application version
