@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-beta.4 - unreleased
+
+- Label the automatic VRR choice Auto in settings.
+- Do not treat OpenNR and OptiScaler helper executables as games during discovery.
+- Show an OpenFG setup for an already managed game and keep Restore available.
+
 ## 0.4.0-beta.3 - unreleased
 
 - Add live upstream component discovery to the Updates page: Refresh compares each managed game's installed and available releases, and offers explicit per-component updates that preserve its recorded settings.
