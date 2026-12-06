@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-beta.6 - unreleased
+
+- Keep the selected top-navigation tab's fill and underline distinct from keyboard focus.
+
 ## 0.4.0-beta.5 - unreleased
 
 - Report a current managed install as installed in the readiness banner and keep failed or stale operations out of its success wording.
