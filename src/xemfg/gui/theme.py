@@ -25,6 +25,7 @@ C = {
     "accent_hover": "#3b82f6",
     "accent_pressed": "#285fbb",
     "selection": "#1f4f9e",
+    "selection_inactive": "#2b3d59",  # a selection that lost focus stays visible but subdued
     "selection_text": "#ffffff",
     "focus": "#7ab8ff",
     "close_hover": "#c42b1c",
@@ -161,6 +162,7 @@ QListWidget {{
 QListWidget:focus {{ border: 1px solid {focus}; }}
 QListWidget::item {{ padding: 4px 6px; border-radius: 4px; }}
 QListWidget::item:selected {{ background: {selection}; color: {selection_text}; }}
+QListWidget[inactiveSelection="true"]::item:selected {{ background: {selection_inactive}; color: {text}; }}
 QPlainTextEdit {{
     background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 8px;
     selection-background-color: {selection};

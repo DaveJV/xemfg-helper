@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QToolButton, QVBoxLayout, QWidget)
 
+from . import focus
 from .contracts import LocalStatus, UpdateItem, UpdateRequest
 from .theme import plain_tooltip
 
@@ -182,6 +183,7 @@ class UpdatesSection(QWidget):
                 lambda _checked=False, chosen=item: self.update_requested.emit(
                     UpdateRequest(chosen.game_key, chosen.component, chosen.version)))
             line.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+            focus.guard_actions(button)
         self._update_layout.addWidget(row)
 
     def show_status(self, status: LocalStatus | None, *, demo: bool = False, busy: bool = False) -> None:

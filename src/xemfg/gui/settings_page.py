@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxL
                                QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
                                QToolButton, QVBoxLayout, QWidget)
 
+from . import focus
 from .contracts import (GameEntry, SgdbArtChoice, SgdbArtRequest, SgdbArtwork, SgdbGame, SgdbMatchChoice,
                         SgdbStatus, SettingsSnapshot)
 from .steamgriddb import KEY_PAGE, TERMS_PAGE
@@ -232,6 +233,12 @@ class SettingsPage(QWidget):
         QWidget.setTabOrder(self.add_root, self.remove_root)
         QWidget.setTabOrder(self.remove_root, self.sgdb_key)
         self._tab_order_sgdb()
+        focus.guard_actions(self.save, self.add_root, self.remove_root,
+                            self.sgdb_retry, self.sgdb_clear, self.sgdb_search_button,
+                            self.sgdb_match, self.sgdb_find, self.sgdb_use, self.sgdb_fetch,
+                            self.updates_section.refresh)
+        focus.item_views(self.roots, self.sgdb_results, self.sgdb_artwork)
+        focus.page_focus(self)
         QWidget.setTabOrder(self.sgdb_use, self.updates_section.refresh)
         QWidget.setTabOrder(self.updates_section.refresh, self.config_path)
         QWidget.setTabOrder(self.config_path, self.data_path)
