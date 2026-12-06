@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-beta.8 - unreleased
+
+- Disable the SteamGridDB API key reveal control while the field is empty.
+
 ## 0.4.0-beta.7 - unreleased
 
 - Keep keyboard focus on the active Settings control when Refresh or Save defaults becomes temporarily unavailable, and paint a subdued inactive selection after a blank click.
