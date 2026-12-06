@@ -11,6 +11,7 @@ inactive fill while blank clicks clear focus. Selection, Remove selected and pat
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -21,10 +22,10 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from xemfg.gui import production, theme
-from xemfg.gui.contracts import LocalStatus, RenderGpu
+from xemfg.gui.contracts import LocalStatus, RenderGpu, UpdateItem
 from xemfg.gui.core_worker import CoreWorker
 from xemfg.gui.main_window import MainWindow
 from xemfg.gui.theme import C
@@ -223,6 +224,63 @@ def test_blank_clicks_clear_focus_but_keep_a_subdued_library_selection(env, qtbo
     assert window.settings_page.roots.count() == 1
     assert [window.settings_page.roots.item(i).text()
             for i in range(window.settings_page.roots.count())] == ["C:/Games"]
+
+
+def update_fixture(env, qtbot, count: int = 2):
+    """A disposable window showing real Update rows for disposable games."""
+    window = env({"roots": ["C:/Games"]})
+    ready(qtbot, window)
+    page = window.settings_page
+    items = tuple(
+        UpdateItem("mfgu", "MFG Unlocker (XeMFG component)", "v1.7.2", "v1.7.3", "update",
+                   version="v1.7.3", game_key=f"root:/games/Game {index}",
+                   game_title=f"Game {index}")
+        for index in range(count))
+    status = LocalStatus(True, f"Upstream checked. {count} component updates available.",
+                         ("XeMFG Helper (application): test",), games=items, live=True)
+    window._known_updates = status
+    window.state.snapshot = replace(window.state.snapshot, updates=status)
+    window._refresh_pages()
+    buttons = page.updates_section.update_rows.findChildren(QPushButton)
+    assert len(buttons) == count and all(button.isEnabled() for button in buttons)
+    return window, page, items, buttons
+
+
+def test_rebuilt_update_rows_park_focus_instead_of_jumping_to_navigation(env, qtbot):
+    window, page, _, buttons = update_fixture(env, qtbot)
+    games_tab = window.title_bar.tabs.button(0)
+    buttons[0].setFocus(Qt.FocusReason.TabFocusReason)
+    assert buttons[0].hasFocus()
+
+    # Refreshing rebuilds the rows: their buttons are hidden while still enabled.
+    window._refresh_pages()
+    qtbot.wait(0)
+    assert QApplication.focusWidget() is page.scroll
+    assert not games_tab.hasFocus()
+    qtbot.keyClick(page.scroll, Qt.Key.Key_Space)
+    assert window.pages.currentWidget() is page
+
+
+def test_clicking_update_keeps_focus_on_settings_during_the_rebuild(env, qtbot, monkeypatch):
+    window, page, items, buttons = update_fixture(env, qtbot, count=1)
+    games_tab = window.title_bar.tabs.button(0)
+    game = SimpleNamespace(key=items[0].game_key, write_enabled=True)
+    monkeypatch.setattr(window.state, "game", lambda key: game if key == game.key else None)
+    monkeypatch.setattr(window, "_refresh_selected", lambda: None)
+    monkeypatch.setattr(window.worker, "submit", lambda *args, **kwargs: 4242)
+
+    buttons[0].setFocus(Qt.FocusReason.TabFocusReason)
+    assert buttons[0].hasFocus()
+    qtbot.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
+    qtbot.wait(0)
+
+    assert 4242 in window._jobs  # the click started the explicit update path
+    assert QApplication.focusWidget() is page.scroll
+    assert not games_tab.hasFocus()
+    qtbot.keyClick(page.scroll, Qt.Key.Key_Space)
+    assert window.pages.currentWidget() is page
+    window._jobs.clear()
+    window._active = None
 
 
 def test_settings_file_path_selects_and_copies_and_tab_order_is_unchanged(env, qtbot):

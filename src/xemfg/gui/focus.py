@@ -9,6 +9,10 @@ usable again and the user has not moved focus elsewhere.
 Item views keep the bright selected fill even after focus leaves, and a blank click can leave the
 list focused. A selected row is still a real selection: a blank click clears visible focus and
 uses a subdued inactive fill, while the row, the selected value and Remove selected stay.
+
+A control can also lose focus when its container is rebuilt while the control is still enabled
+(update rows, fact grids). Those containers park focus on the page scroll region first, so Qt
+does not hand it to the next tab stop.
 """
 from __future__ import annotations
 
@@ -24,6 +28,27 @@ def _scroll_region(widget: QWidget) -> QWidget | None:
             return parent
         parent = parent.parentWidget()
     return widget.window()
+
+
+def park_before_rebuild(container: QWidget) -> None:
+    """Move focus to the page scroll region before hiding or replacing a focused control.
+
+    Qt hands focus to the next tab stop when a focused widget is hidden, which can be a
+    title-bar tab or an unrelated field even while the action is still enabled. Rebuilt rows,
+    fact grids and other replaceable containers call this first so focus stays on the page.
+    """
+    current = QApplication.focusWidget()
+    if current is None:
+        return
+    try:
+        inside = current is container or container.isAncestorOf(current)
+    except RuntimeError:
+        return
+    if not inside:
+        return
+    target = _scroll_region(container)
+    if target is not None and target.isVisible():
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
 
 
 class _ActionFocusGuard(QObject):

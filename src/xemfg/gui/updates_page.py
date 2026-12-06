@@ -35,6 +35,7 @@ class FactList(QWidget):
         lines = tuple(text.splitlines())
         if lines == self._lines:
             return
+        focus.park_before_rebuild(self)
         self._lines = lines
         while self._grid.count():
             widget = self._grid.takeAt(0).widget()
@@ -153,6 +154,7 @@ class UpdatesSection(QWidget):
 
     def _clear_updates(self) -> None:
         self._items = ()
+        focus.park_before_rebuild(self.update_rows)
         while self._update_layout.count():
             widget = self._update_layout.takeAt(0).widget()
             if widget is not None:
