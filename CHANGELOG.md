@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-beta.7 - unreleased
+
+- Keep keyboard focus on the active Settings control when Refresh or Save defaults becomes temporarily unavailable, and paint a subdued inactive selection after a blank click.
+- Keep focus in the Settings updates list when update rows rebuild instead of jumping to navigation.
+
 ## 0.4.0-beta.6 - unreleased
 
 - Keep the selected top-navigation tab's fill and underline distinct from keyboard focus.
