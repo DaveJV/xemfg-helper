@@ -574,10 +574,21 @@ def test_settings_page_key_is_masked_show_hide_validate_clear_and_links(qtbot):
                               opt_in=True, cached=2), (make_game(),))
     assert page.sgdb_fetch.isEnabled()
 
+    # A saved credential is never loaded into the field, so there is nothing to reveal yet.
+    assert page.sgdb_key.text() == ""
+    assert not page.sgdb_show.isEnabled()
+    page.sgdb_show.setChecked(True)  # nothing can be revealed while the field is empty
+    assert not page.sgdb_show.isChecked()
+    assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Password
+
+    page.sgdb_key.setText("test-key-123456")
+    assert page.sgdb_show.isEnabled()
     page.sgdb_show.setChecked(True)
     assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Normal
+    assert page.sgdb_show.text() == "&Hide"
     page.sgdb_show.setChecked(False)
     assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Password
+    assert page.sgdb_show.text() == "&Show"
 
     checked, cleared, opted = [], [], []
     page.sgdb_accept_key_requested.connect(checked.append)
@@ -608,8 +619,15 @@ def test_settings_page_key_is_masked_show_hide_validate_clear_and_links(qtbot):
     page.sgdb_opt_in.setChecked(False)
     page.sgdb_opt_in.setChecked(True)
     assert opted == [False, True]
+    page.sgdb_show.setChecked(True)
+    assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Normal
     page.sgdb_clear.click()
     assert cleared == [True] and page.sgdb_key.text() == ""
+    # Clearing the field returns to the masked state and removes the reveal control.
+    assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Password
+    assert page.sgdb_show.text() == "&Show"
+    assert not page.sgdb_show.isChecked()
+    assert not page.sgdb_show.isEnabled()
 
     page.show_sgdb(SgdbStatus(), (make_game(),), demo=True)
     assert not page.sgdb.isEnabled()

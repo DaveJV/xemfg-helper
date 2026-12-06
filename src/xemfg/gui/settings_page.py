@@ -366,6 +366,7 @@ class SettingsPage(QWidget):
         self.sgdb_show.setText("&Show")
         self.sgdb_show.setCheckable(True)
         self.sgdb_show.setAccessibleName("Show the SteamGridDB API key")
+        self.sgdb_show.setEnabled(False)
         key_form.addRow(self._caption("API &key", self.sgdb_key), self._inline_row(self.sgdb_key, self.sgdb_show))
         col.addLayout(key_form)
 
@@ -471,6 +472,7 @@ class SettingsPage(QWidget):
 
         self.sgdb_toggle.toggled.connect(self._toggle_manual)
         self.sgdb_show.toggled.connect(self._toggle_key)
+        self.sgdb_key.textChanged.connect(self._key_text_changed)
         self.sgdb_key.editingFinished.connect(self._key_edited)
         self.sgdb_retry.clicked.connect(self._retry_key)
         self.sgdb_clear.clicked.connect(self._clear_key)
@@ -769,8 +771,25 @@ class SettingsPage(QWidget):
     # ---------------------------------------------------------------- SteamGridDB actions
 
     def _toggle_key(self, shown: bool) -> None:
-        self.sgdb_key.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password)
-        self.sgdb_show.setText("&Hide" if shown else "&Show")
+        reveal = bool(shown) and bool(self.sgdb_key.text())
+        if shown and not reveal:
+            self.sgdb_show.blockSignals(True)
+            self.sgdb_show.setChecked(False)
+            self.sgdb_show.blockSignals(False)
+        self.sgdb_key.setEchoMode(QLineEdit.EchoMode.Normal if reveal else QLineEdit.EchoMode.Password)
+        self.sgdb_show.setText("&Hide" if reveal else "&Show")
+        self.sgdb_show.setAccessibleName(
+            "Hide the SteamGridDB API key" if reveal else "Show the SteamGridDB API key")
+
+    def _key_text_changed(self) -> None:
+        """The reveal control only exists while there is text to reveal."""
+        can_reveal = bool(self.sgdb_key.text())
+        self.sgdb_show.setEnabled(can_reveal)
+        if not can_reveal and self.sgdb_show.isChecked():
+            self.sgdb_show.blockSignals(True)
+            self.sgdb_show.setChecked(False)
+            self.sgdb_show.blockSignals(False)
+            self._toggle_key(False)
 
     def _key_edited(self) -> None:
         """One check when editing finishes (focus loss or Enter), never per keystroke."""
