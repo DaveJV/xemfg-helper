@@ -75,7 +75,7 @@ class TitleBar(QWidget):
             b.setObjectName("navTab")
             b.setText(text)
             b.setCheckable(True)
-            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             b.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
             b.setToolTip(f"{text} (Ctrl+{i + 1})")
             b.setAccessibleName(f"{text} page")

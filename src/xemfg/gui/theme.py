@@ -78,12 +78,16 @@ QMainWindow, QDialog, #page {{ background: {window}; }}
 #titleBar {{ background: {titlebar}; border-bottom: 1px solid {border}; }}
 #appName {{ font-size: 10.5pt; font-weight: 600; }}
 QToolButton#navTab {{
-    background: transparent; border: none; border-bottom: 2px solid transparent;
+    background: transparent; border: 1px solid transparent; border-bottom: 2px solid transparent;
     color: {text_muted}; padding: 0 16px; font-size: 10pt;
 }}
 QToolButton#navTab:hover {{ color: {text}; }}
-QToolButton#navTab:checked {{ color: {text}; border-bottom: 2px solid {accent_hover}; font-weight: 600; }}
-QToolButton#navTab:focus {{ color: {text}; background: {raised_hover}; }}
+QToolButton#navTab:checked {{
+    color: {text}; background: {raised_hover}; border-color: transparent;
+    border-bottom: 2px solid {accent_hover}; font-weight: 600;
+}}
+QToolButton#navTab:focus {{ color: {text}; border-color: {focus}; border-bottom-color: transparent; }}
+QToolButton#navTab:checked:focus {{ border-color: {focus}; border-bottom: 2px solid {accent_hover}; }}
 QLabel#navBadge {{
     background: {accent}; color: white; border-radius: 8px; font-size: 8pt; font-weight: 600;
     padding: 0 4px;
