@@ -9,7 +9,7 @@ import re
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QProxyStyle, QStyle,
                                QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
@@ -83,9 +83,9 @@ class TechnicalDetails(QWidget):
         self.toggle.setCheckable(True)
         self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.copy_button = QPushButton("Copy all")
+        self.copy_button = QPushButton("Copy All")
         self.copy_button.setAutoDefault(False)
-        self.copy_button.setAccessibleName("Copy all technical details")
+        self.copy_button.setAccessibleName("Copy All technical details")
         self.copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.text.toPlainText()))
         row.addWidget(self.toggle)
         row.addStretch(1)
@@ -153,6 +153,13 @@ class _Body(QWidget):
         return QSize(0, layout.totalMinimumHeightForWidth(max(self.width(), MIN_SIZE[0] - 32)))
 
 
+class _CancelFirstStyle(QProxyStyle):
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.StyleHint.SH_DialogButtonLayout:
+            return int(QDialogButtonBox.ButtonLayout.MacLayout.value)
+        return super().styleHint(hint, option, widget, returnData)
+
+
 class _Dialog(QDialog):
     """Fixed heading and buttons around a body that scrolls only when it does not fit."""
 
@@ -182,6 +189,8 @@ class _Dialog(QDialog):
         self.scroll.setWidget(body)
         self.column.addWidget(self.scroll, 1)
         self.buttons = QDialogButtonBox()
+        self._layout_style = _CancelFirstStyle()
+        self.buttons.setStyle(self._layout_style)  # Cancel on the left, the confirming button on the right
 
     def finish(self, confirm_label: str, cancel_label: str) -> None:
         self.confirm_button = None
@@ -232,6 +241,22 @@ class _Dialog(QDialog):
         if not getattr(self, "_fitted", False):
             self._fitted = True
             self.fit()
+            self._keep_on_screen()
+
+    def _keep_on_screen(self) -> None:
+        """Qt placed the dialog for its size before `fit` grew it: centre it again and keep the whole
+        frame, buttons included, inside the usable screen."""
+        parent = self.parentWidget()
+        screen = (parent.screen() if parent is not None else self.screen()) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry()
+        title = max(self.frameGeometry().height() - self.height(), 32)
+        height = self.height() + title
+        anchor = parent.window().frameGeometry() if parent is not None else area
+        x = anchor.center().x() - self.width() // 2
+        y = anchor.center().y() - height // 2
+        x = max(area.left(), min(x, area.right() + 1 - self.width()))
+        y = max(area.top(), min(y, area.bottom() + 1 - height))
+        self.move(x, y)
 
 
 class ReviewDialog(_Dialog):
@@ -239,7 +264,7 @@ class ReviewDialog(_Dialog):
 
     def __init__(self, review: PlanReview, parent: QWidget | None = None, *, title: str = "",
                  expanded: bool = False) -> None:
-        super().__init__(title or "Review game changes", review.heading, review.sentence, parent)
+        super().__init__(title or "Review Game Changes", review.heading, review.sentence, parent)
         self.review = review
         self.state_box = QFrame()
         self.state_box.setObjectName("statusBox")
@@ -275,7 +300,7 @@ class ReviewDialog(_Dialog):
 
 def failure_dialog(summary: str, details: str, parent: QWidget | None = None, *,
                    heading: str = "XeMFG Helper hit an unexpected error",
-                   sentence: str = "The last action may not have finished. Select Scan to see the actual state.",
+                   sentence: str = "The last action may not have finished. Select Scan Again to see the actual state.",
                    state_label: str = "Error", reason: str = "") -> ReviewDialog:
     """A failure: what happened in one line, an optional exact reason, the full text behind the disclosure."""
     review = PlanReview(
@@ -289,7 +314,7 @@ class ChoiceDialog(_Dialog):
     """Pick exactly one of the offered values; nothing happens unless the choice is confirmed."""
 
     def __init__(self, heading: str, sentence: str, options, parent: QWidget | None = None, *,
-                 title: str = "XeMFG Helper", confirm_label: str = "Use selected",
+                 title: str = "XeMFG Helper", confirm_label: str = "Use Selected",
                  technical: str = "") -> None:
         super().__init__(title, heading, sentence, parent)
         self.options = QListWidget()

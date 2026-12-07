@@ -12,6 +12,7 @@ from xemfg.core.discovery.library import Library
 from xemfg.core.host import WindowsHost
 from xemfg.core.state import GameState
 from xemfg.core import host
+import gui_shim
 from fakes import fake_runtime, TIER_FILES
 from fakeset import default_gpus, default_sysfs, setup_sets
 from test_windows_native_deployment import nat, native_ctx, standalone, snap
@@ -28,6 +29,7 @@ def ui_window(qtbot):
         worker = CoreWorker(factory)
         window = MainWindow(worker=worker, native_frame=False)
         window.pick_prompt = lambda message, options: 0 if options else None
+        gui_shim.attach(window)
         window.show()
         windows.append(window)
         finish(qtbot, window)
@@ -78,25 +80,26 @@ def test_native_apply_cancel_then_apply_restore(nat, tmp_path, ui_window, qtbot)
     assert GameState.load(game.exe.parent) is None
     assert snap(game.install_dir) == before
     assert not window.state.selected.optiscaler.installed
-    assert "Restore original files" in prompts[-1]
+    assert "Remove XeMFG" in prompts[-1]
 
 
 def test_native_apply_banner_reports_installed_and_up_to_date(nat, tmp_path, ui_window, qtbot):
-    """A successful Apply and rescan reports the managed install, not a preview; edits restore preview."""
+    """A successful set up and rescan reports the managed install; an edit shows Save Changes, not a claim."""
     window, worker, game, ev = native_window(nat, tmp_path, ui_window)
     window.confirm_prompt = lambda text: True
     window.config.apply.click()
     finish(qtbot, window)
     assert window.state.selected.optiscaler.installed
-    assert window.details.status_title.text().startswith("Installed and up to date:")
+    assert [t for t, _ in window._view_of(window.state.selected).badges] == ["Installed"]
+    assert not window.config.apply.isEnabled()  # nothing edited: nothing to save
     applied = window.state.draft(game.key).frame_generation
     other = next(o.value for o in window.state.selected.frame_generation_options if o.value != applied)
     window.state.set_draft(game.key, "frame_generation", other)
-    window._refresh_selected()
-    assert window.details.status_title.text().startswith("Ready to preview:")
+    window._render_games()
+    assert window.config.apply.isEnabled()
     window.state.restore(game.key)
-    window._refresh_selected()
-    assert window.details.status_title.text().startswith("Installed and up to date:")
+    window._render_games()
+    assert not window.config.apply.isEnabled()
 
 
 def test_native_failed_rescan_after_restore_does_not_claim_installed(nat, tmp_path, ui_window,
@@ -107,7 +110,7 @@ def test_native_failed_rescan_after_restore_does_not_claim_installed(nat, tmp_pa
     window.config.apply.click()
     finish(qtbot, window)
     assert GameState.load(game.exe.parent) is not None
-    assert window.details.status_title.text().startswith("Installed and up to date:")
+    assert [t for t, _ in window._view_of(window.state.selected).badges] == ["Installed"]
 
     real_submit = worker.submit
     def submit(operation, request=None):
@@ -119,8 +122,10 @@ def test_native_failed_rescan_after_restore_does_not_claim_installed(nat, tmp_pa
     finish(qtbot, window)
     assert GameState.load(game.exe.parent) is None
     assert window.phase == "error"
-    assert not window.details.status_title.text().startswith("Installed and up to date")
-    assert window.details.status_title.text().startswith("Rescan needed:")
+    # the retained snapshot is stale: no write control is usable until a scan confirms the new state
+    assert window._stale_snapshot
+    assert not window.config.apply.isEnabled() and not window.config.restore.isEnabled()
+    assert "scan" in window._view_of(window.state.selected).act("remove").why.lower()
 
 
 def test_native_rejects_changed_after_preview_and_rescans(nat, tmp_path, ui_window, qtbot):
@@ -212,9 +217,7 @@ def test_gui_auto_gpu_is_not_saved_as_an_explicit_pin(nat, tmp_path, ui_window, 
 
     # A stale explicit slot recovers visibly for the operation but is not replaced by a new pin.
     contexts[0].config.gpu = "0000:99:00.0"
-    window.table.select_key(second.key)
-    window.state.select(second.key)
-    window._refresh_selected()
+    window._select(second.key)
     window.config.apply.click()
     finish(qtbot, window)
     assert GameState.load(second.exe.parent) is not None
@@ -234,8 +237,8 @@ def test_native_apply_preserves_ini_and_selected_target(nat, tmp_path, ui_window
         return ctx
     window, worker = ui_window(factory)
     window.confirm_prompt = lambda text: True
-    combo = window.config.frame_generation
-    combo.setCurrentIndex(combo.findData("dmfg:120"))
+    window.state.set_draft(game.key, "frame_generation", "dmfg:120")
+    window._render_games()
     window.config.apply.click()
     finish(qtbot, window)
     state = GameState.load(game.exe.parent)
@@ -349,7 +352,7 @@ def test_real_preview_dialog_is_scrollable_and_cancel_is_safe(nat, tmp_path, ui_
     timer = QTimer(window)
     def cancel_preview():
         dialog = QApplication.activeModalWidget()
-        if dialog is not None and dialog.windowTitle() == "Review game changes":
+        if dialog is not None and dialog.windowTitle().startswith("Set Up XeMFG for"):
             text = dialog.findChild(QPlainTextEdit)
             seen.append((text.isReadOnly(), text.toPlainText()))
             dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Cancel).click()
@@ -361,5 +364,5 @@ def test_real_preview_dialog_is_scrollable_and_cancel_is_safe(nat, tmp_path, ui_
         finish(qtbot, window)
     finally:
         timer.stop()
-    assert seen and seen[0][0] and "Apply configuration" in seen[0][1]
+    assert seen and seen[0][0] and "Set Up XeMFG for" in seen[0][1]
     assert snap(game.install_dir) == before

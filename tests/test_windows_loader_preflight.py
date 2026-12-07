@@ -6,7 +6,7 @@ from xemfg.core.state import GameState
 from xemfg.core.windows.beta import WindowsProductionAdapter
 from xemfg.core.windows.dll_loading import KnownDlls
 from xemfg.gui.contracts import BLOCKED, CAUTION, REVIEW, GameChange
-from xemfg.gui.details import BLOCKED_NOTE
+from gui_shim import BLOCKED_NOTE
 from xemfg.gui.review_dialog import ReviewDialog
 from xemfg.gui.steamgriddb import MemoryCredentialStore, SteamGridDBService
 from xemfg.core.windows.processes import ProcessInfo, ProcessSnapshot
@@ -166,7 +166,7 @@ def test_managed_blocked_game_disables_apply_but_keeps_restore(nat, tmp_path, ui
     finish(qtbot, window)
     assert window.state.selected.setup.state == BLOCKED
     window.state.set_draft(game.key, "frame_generation", "dmfg:120")
-    window._refresh_selected()
+    window._render_games()
     assert not window.config.apply.isEnabled()  # a blocker stops Apply even for a dirty managed game
     assert window.config.note.text() == BLOCKED_NOTE
     assert window.config.restore.isEnabled()  # recovery stays reachable; the gate still checks it
@@ -193,12 +193,3 @@ def test_a_loader_already_in_place_is_not_judged_again(nat, tmp_path, ui_window,
     finish(qtbot, window)
     assert prompts and window._failure_for(game.key) == "", window.status_left.text()
     assert GameState.load(game.exe.parent).options["dmfg_target"] == 120
-
-
-def test_a_refusal_the_scan_cannot_predict_outranks_a_clean_status(nat, tmp_path, ui_window, qtbot):
-    window, game, _ = production_window(nat, tmp_path, ui_window)
-    clean = window.state.selected
-    clean = replace(clean, readiness=replace(clean.setup, state=REVIEW, headline="No blockers found in the last scan.",
-                                             issues=()))
-    window.details.show_game(clean, "Nothing was changed: the change was refused.")
-    assert window.details.status_title.text() == "Last attempt did not complete"

@@ -114,7 +114,7 @@ def test_a_directx_12_import_alone_is_never_ready(tmp_path):
 def test_unknown_executable_asks_for_a_choice(tmp_path):
     compat, setup = assess(folder(tmp_path, files={}, exe=None, candidates=("A.exe", "B.exe")))
     assert compat.tier == "unknown" and setup.state == CHOOSE
-    assert setup.issues[0].next_step == "Select Choose next to Executable."
+    assert setup.issues[0].next_step == "Select Choose Executable on the game page."
     assert not any(i.kind == FOUND for i in compat.evidence)
 
 
@@ -251,28 +251,6 @@ def test_failure_messages_are_plain_and_keep_unknown_text():
         "Nothing was changed: the game is running; the game may not load the chosen loader file.")
     assert assessment.failure_message("Unsupported choice: x", True) == "Nothing was changed: Unsupported choice: x."
     assert assessment.failure_message("OSError: disk", False) == "Did not finish: OSError: disk"
-
-
-def test_tooltips_are_compact_escaped_and_leave_raw_output_to_details(qapp):
-    from xemfg.gui.evidence_dialog import EvidenceDialog
-    from xemfg.gui.games_table import compat_tooltip_html, setup_tooltip_html
-
-    compat = Compatibility("incompatible", "Anti-cheat detected", (
-        EvidenceItem("Anti-cheat <b>x</b>", BLOCKER, "Stop <i>y</i>"), EvidenceItem("DirectX 12 detected", FOUND),
-        *(EvidenceItem(f"fact {n}", INFO) for n in range(20))), ("Install: C:/raw/path.dll",))
-    game = entry(compat, assessment.readiness(
-        SimpleNamespace(exe=Path("Game.exe"), exe_candidates=[]), compat, mode="live"))
-    hover, status = compat_tooltip_html(game), setup_tooltip_html(game)
-    for html in (hover, status):
-        assert "<b>x</b>" not in html and "&lt;b&gt;x&lt;/b&gt;" in html
-        assert "raw/path" not in html and "guarantee" not in html
-    assert "\u2713" not in hover and "\u2713" not in status  # no check marks on a blocked game
-    assert "fact 5" not in hover and "&lt;i&gt;y&lt;/i&gt;" in status
-    dialog = EvidenceDialog(game)
-    text = dialog.text.toPlainText()
-    assert "Install: C:/raw/path.dll" in text and "fact 19" in text and "does not guarantee" in text
-    assert dialog.text.isReadOnly() and "<b>x</b>" in text
-    dialog.close()
 
 
 def test_without_a_scan_time_check_nothing_reads_as_ready():

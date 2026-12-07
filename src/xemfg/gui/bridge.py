@@ -198,9 +198,14 @@ class ReadOnlyContext:
                 target_summary=production.display_target(self._context.config)[1],
                 art_seed=crc32(str(game.key).encode('utf-8', 'replace')) & 0xFFFF,
                 art_portrait=portrait, art_header=header,
-                executable_candidates=tuple(str(p) for p in getattr(game, "exe_candidates", ()) or ())))
+                executable_candidates=tuple(str(p) for p in getattr(game, "exe_candidates", ()) or ()),
+                anticheat=tuple(str(a) for a in report.anti_cheat),
+                bits32=str(next(iter(report.reasons), "")).startswith("32-bit"),
+                source=production.source_label(game)))
         checkpoint()
+        writes_ok, write_reason = production.write_state(self._context)
         return ScanReport(Snapshot(tuple(entries), gpu, settings=settings, updates=updates, sgdb=sgdb_status,
+                                   writes_ok=writes_ok, write_reason=write_reason,
                                    imported=tuple(imported), deferred=tuple(deferred)),
                           tuple(errors))
 
@@ -391,3 +396,44 @@ class ReadOnlyContext:
         """One explicitly chosen component update, previewed and confirmed like Apply."""
         from .operations import execute_update
         return execute_update(self._context, self._ui, checkpoint, request)
+
+    def preview_game(self, checkpoint, request=None):
+        """The same plan and review as Set Up or Save Changes, shown read-only; nothing is written."""
+        from .operations import execute
+        return execute(self._context, self._ui, checkpoint, request, preview=True)
+
+    def repair_game(self, checkpoint, request=None):
+        from .operations import execute
+        return execute(self._context, self._ui, checkpoint, request, repair=True)
+
+    def update_game(self, checkpoint, request=None):
+        """All newer local components of one managed game in a single previewed, confirmed plan."""
+        from .operations import execute_update
+        return execute_update(self._context, self._ui, checkpoint, request)
+
+    # ---------------------------------------------------------------- read-only reports
+
+    def game_report(self, checkpoint, request=None):
+        """Status Report or Diagnostics for one set-up game. Reads only; never writes."""
+        from .contracts import Report
+        from .reports import diagnose_report, status_report
+
+        checkpoint()
+        game = self._context.library(refresh=False, snapshot=False).by_key(str(getattr(request, "key", "")))
+        if game is None:
+            return Report("Report", ok=False, message="That game is no longer in the library; scan again.")
+        build = diagnose_report if getattr(request, "kind", "") == "diagnose" else status_report
+        return build(self._context, game)
+
+    def doctor(self, checkpoint, request=None):
+        from .reports import doctor_report
+
+        checkpoint()
+        return doctor_report(self._context)
+
+    def maintenance_report(self, checkpoint, request=None):
+        """Read-only previews of Prune and Clean-Up. Applying them is not enabled in this window."""
+        from .reports import gc_report, prune_report
+
+        checkpoint()
+        return gc_report(self._context) if request == "gc" else prune_report(self._context)

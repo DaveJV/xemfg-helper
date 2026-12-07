@@ -648,6 +648,60 @@ def auto_import(ctx, game):
         return autoimport.AutoImport(autoimport.DEFERRED, f"import check failed ({type(exc).__name__}: {exc})")
 
 
+REPAIR_LEVELS = ("missing", "broken", "drifted")
+
+
+def repair_evidence(ctx, game) -> tuple[str, ...]:
+    """What the core health check says no longer matches the install record; empty when it matches.
+
+    Read only. A check that cannot run reports nothing, never a repair claim: the state stays
+    Installed and the Status Report shows the full health findings.
+    """
+    try:
+        from ..core.ops.health import check_entry
+
+        entry = ctx.registry.entries.get(game.key)
+        if entry is None or getattr(entry, "status", "installed") != "installed":
+            return ()
+        health = check_entry(ctx, entry)
+        return tuple(f.message for f in health.findings if f.level in REPAIR_LEVELS)
+    except Exception:  # noqa: BLE001 - uncertain health is not a repair claim
+        return ()
+
+
+SOURCE_LABELS = {"steam": "Steam", "epic": "Epic Games", "gog": "GOG Galaxy", "ubisoft": "Ubisoft Connect",
+                 "battlenet": "Battle.net", "ea": "EA app", "faugus": "Faugus Launcher",
+                 "faugus-prefix": "Faugus Launcher", "root": "Added by you", "path": "Added by you"}
+
+
+def source_label(game) -> str:
+    return SOURCE_LABELS.get(str(getattr(getattr(game, "source", None), "value", "") or ""), "")
+
+
+def write_state(ctx) -> tuple[bool, str]:
+    """(writes available at all, the one-phrase reason when not)."""
+    from .operations import write_available
+
+    if write_available(ctx):
+        return True, ""
+    return False, "Game changes are locked on this computer right now"
+
+
+def update_rows_of(ctx, state) -> tuple[tuple[str, str, str], ...]:
+    """(label, installed, newest) for every component whose newest known release differs; no network."""
+    if state is None or not state.components:
+        return ()
+    try:
+        from ..core.ops.components import rows
+        checked, _unverified = rows(ctx, state)
+    except Exception:  # noqa: BLE001
+        return ()
+    names = {"mfgu": "MFG Unlocker", "optiscaler": "OptiScaler", "nightly": "OptiScaler nightly",
+             "cyboman": "Cyboman FSR4"}
+    return tuple((names[r.component], r.installed, r.newest) for r in checked
+                 if r.status == "update" and r.component in names)
+
+
 def _update_state(ctx, state) -> str:
     """Local installed-vs-known component comparison for managed games; no network request."""
     if state is None or not state.components:
@@ -711,17 +765,18 @@ def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):
                 True, "OpenFG setup detected; the XeMFG setup can still be restored",
                 "OpenFG files: " + ", ".join(openfg) +
                 "\nXeMFG Helper will not change this game folder while OpenFG is present."
-                "\nRemove or rename OpenFG, then select Scan to recheck.",
-                openfg=True, update=_update_state(ctx, state))
+                "\nRemove or rename OpenFG, then select Scan Again.",
+                openfg=True, update=_update_state(ctx, state), repair=repair_evidence(ctx, game))
         else:
             status = OptiScalerStatus(
                 True, "Managed by XeMFG Helper" + ("; existing setup imported" if state.adopted else ""),
                 "Imported automatically during this scan; no game files were changed." if imported else "",
-                import_status="imported" if imported else "", update=_update_state(ctx, state))
+                import_status="imported" if imported else "", update=_update_state(ctx, state),
+                repair=repair_evidence(ctx, game), update_rows=update_rows_of(ctx, state))
     elif openfg:
         status = OptiScalerStatus(False, "OpenFG setup detected; XeMFG Helper will not replace it",
                                   "OpenFG files: " + ", ".join(openfg) +
-                                  "\nRemove or rename OpenFG, then select Scan to recheck.",
+                                  "\nRemove or rename OpenFG, then select Scan Again.",
                                   openfg=True)
     elif known is not None:
         adoptable = (game.exe.parent / "OptiScaler.ini").is_file()
@@ -754,7 +809,7 @@ def game_configuration(ctx, game, report, dmfg, inputs, fsr4, auto=None):
     elif manual:
         notes = "; ".join(unmanaged.notes) if unmanaged is not None else ""
         status = OptiScalerStatus(False, f"OptiScaler installed manually as {manual}; "
-                                         "not recognized as a XeMFG setup", notes)
+                                         "not recognized as a XeMFG setup", notes, foreign=str(manual))
     else:
         status = OptiScalerStatus(False, "Not installed")
     if ctx.host.name == "windows" and not write_available(ctx):

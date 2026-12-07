@@ -95,7 +95,7 @@ def test_recognizes_known_pair_and_reports_live_values(manual):
     assert managed.set_id == "t1" and "Manual XeMFG setup recognized" in managed.summary
     assert current.frame_generation == "dmfg:169" and current.fg_input == "FSRFG"
     assert current.fsr4 == "exact-l"
-    assert any("installed manually" in e.text and "Adopt existing setup" in e.next_step
+    assert any("installed manually" in e.text and "Manage Setup" in e.next_step
                for e in compatibility.evidence)
     # The generic OptiScaler warning is not used for a recognized pair.
     assert not any(e.kind == "warning" and "outside XeMFG Helper" in e.text
@@ -255,9 +255,9 @@ def test_gui_status_adopt_cancel_and_confirm(manual, qtbot):
     window.show()
     qtbot.waitUntil(lambda: not window._auto_scan_pending and not window._jobs and window.phase != "loading",
                     timeout=15000)
-    window.table.select_key(game.key)
-    window.state.select(game.key)
-    window._refresh_selected()
+    import gui_shim
+    gui_shim.attach(window)
+    window._select(game.key)
     selected = window.state.selected
     assert selected.optiscaler.manual_xemfg and selected.optiscaler.adoptable
     assert selected.optiscaler.import_status == "unsupported"
@@ -272,7 +272,7 @@ def test_gui_status_adopt_cancel_and_confirm(manual, qtbot):
     window.confirm_prompt = lambda text: prompts.append(text) or False
     window.config.adopt.click()
     qtbot.waitUntil(lambda: not window._jobs and window.phase != "loading", timeout=15000)
-    assert "Adopt existing setup" in prompts[0]
+    assert "Manage Setup" in prompts[0]
     assert "no original DLL backup is assumed" in prompts[0]
     assert snap(game.install_dir) == before
 

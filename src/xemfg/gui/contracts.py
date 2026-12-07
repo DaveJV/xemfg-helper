@@ -132,6 +132,9 @@ class OptiScalerStatus:
     set_id: str = ""  # the recognized manifest set, when any
     import_status: str = ""  # automatic import this scan: imported | deferred | unsupported | ""
     update: str = ""  # managed update state: "" | current | available | unknown (local metadata only)
+    repair: tuple[str, ...] = ()  # recorded files or keys that no longer match (core health evidence)
+    update_rows: tuple[tuple[str, str, str], ...] = ()  # (component label, installed, newest) that differ
+    foreign: str = ""  # an OptiScaler copy XeMFG does not recognize as its own (loader file name)
 
 
 @dataclass(frozen=True)
@@ -161,6 +164,9 @@ class GameEntry:
     art_portrait: str | None = None  # local library_600x900 art; None draws the placeholder
     art_header: str | None = None  # local header art; None draws the placeholder
     executable_candidates: tuple[str, ...] = ()  # absolute paths when detection was a tie
+    anticheat: tuple[str, ...] = ()  # anti-cheat names the scan found (a hard stop)
+    bits32: bool = False  # the executable is 32-bit
+    source: str = ""  # human launcher name ("Steam", "Epic Games", "Added by you")
 
     target_summary: str = ""
     write_enabled: bool = False  # Linux backend or explicit native fixture capability only
@@ -377,6 +383,8 @@ class Snapshot:
     settings: SettingsSnapshot | None = None
     updates: LocalStatus | None = None
     sgdb: SgdbStatus | None = None
+    writes_ok: bool = True  # this machine can write game files at all (False: read only)
+    write_reason: str = ""  # why not, in one phrase
     imported: tuple[str, ...] = ()  # titles whose existing setup was imported by this scan
     deferred: tuple[str, ...] = ()  # recognized setups whose import waits for the next safe scan
 
@@ -429,3 +437,27 @@ class GuiBackend(Protocol):
 class GameChange:
     key: str
     selection: ConfigSelection | None = None
+
+
+@dataclass(frozen=True)
+class UpdateGame:
+    """Update the components of one managed game. Empty ``items`` means every newer local component."""
+
+    key: str
+    items: tuple[tuple[str, str], ...] = ()  # (manifest component, version)
+
+
+@dataclass(frozen=True)
+class ReportRequest:
+    key: str
+    kind: str  # status | diagnose
+
+
+@dataclass(frozen=True)
+class Report:
+    """Read-only text for the report dialogs: titled sections of plain lines."""
+
+    title: str
+    sections: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    ok: bool = True
+    message: str = ""

@@ -94,14 +94,14 @@ def facts(game, report, *, managed: bool = False, manual_xemfg: bool = False,
     if getattr(report, "openfg", ()):
         add(BLOCKER, f"OpenFG is installed in this game folder ({', '.join(report.openfg)}).",
             "XeMFG Helper does not replace another frame-generation setup. Remove or rename "
-            "OpenFG, then select Scan again.")
+            "OpenFG, then select Scan Again.")
     if game.exe is None:
         if game.exe_candidates:
             add(BLOCKER, "Several files could start this game, and none is chosen.",
-                "Select Choose next to Executable.")
+                "Select Choose Executable on the game page.")
         else:
             add(BLOCKER, f"{summary(game, report)}.",
-                "Check the install folder, or add the game's .exe with Add game.")
+                "Check the install folder, or use Add Game Executable.")
     elif why.startswith("32-bit"):
         add(BLOCKER, "This is a 32-bit game. A 64-bit game is required.")
     elif why.endswith("(no D3D12 or Vulkan)"):
@@ -152,7 +152,7 @@ def facts(game, report, *, managed: bool = False, manual_xemfg: bool = False,
             add(INFO, f"OptiScaler set up by XeMFG Helper as {report.optiscaler_proxy}")
         elif manual_xemfg:
             add(INFO, f"XeMFG files are installed manually as {report.optiscaler_proxy}, outside management.",
-                "Use Adopt existing setup to record them without changing game files.")
+                "Use Manage Setup to record them without changing game files.")
         else:
             same = report.optiscaler_proxy.casefold() == default_proxy.casefold()
             add(WARNING, f"OptiScaler is already installed as {report.optiscaler_proxy}, outside XeMFG Helper.",
@@ -193,26 +193,26 @@ def live_issues(review, source: str) -> tuple[Issue, ...]:
 
     if process is None or not process.allows_deployment:
         if process is not None and process.state.value == "running":
-            out.append(Issue("The game is running.", "Close the game, then select Scan."))
+            out.append(Issue("The game is running.", "Close the game, then select Scan Again."))
         else:
             out.append(Issue("Could not confirm that the game is closed.",
-                             "Close the game and any tools started from its folder, then select Scan."))
+                             "Close the game and any tools started from its folder, then select Scan Again."))
     stable = launcher is not None and launcher.allows_deployment
     name = LAUNCHER_NAMES.get(source)
     if source == "steam":
         if not stable:
             state = launcher.state.value if launcher is not None else "unknown"
             text, step = {
-                "running": ("Steam reports this game as running.", "Close the game, then select Scan."),
+                "running": ("Steam reports this game as running.", "Close the game, then select Scan Again."),
                 "updating": ("Steam is updating this game or has not finished installing it.",
-                             "Let Steam finish, exit Steam, then select Scan."),
+                             "Let Steam finish, exit Steam, then select Scan Again."),
                 "damaged": ("Steam reports this install as incomplete or damaged.",
-                            "Verify the game files in Steam, exit Steam, then select Scan."),
+                            "Verify the game files in Steam, exit Steam, then select Scan Again."),
             }.get(state, ("Steam's update status for this game could not be confirmed.",
-                          "Let Steam finish any updates, exit Steam, then select Scan."))
+                          "Let Steam finish any updates, exit Steam, then select Scan Again."))
             out.append(Issue(text, step))
         if any(b.startswith("Close the game and launchers") for b in blockers):
-            out.append(Issue("Steam is running.", "Exit Steam completely, then select Scan."))
+            out.append(Issue("Steam is running.", "Exit Steam completely, then select Scan Again."))
     elif name:
         if not stable:
             # The production check never receives updater evidence for these launchers: always blocked.
@@ -222,18 +222,18 @@ def live_issues(review, source: str) -> tuple[Issue, ...]:
         out.append(Issue("The launcher's update status could not be confirmed."))
     if source not in LAUNCHER_NAMES or source == "steam":
         if any(b.startswith("Launcher close state is unknown") for b in blockers):
-            out.append(Issue("Could not confirm that the launcher is closed.", "Close it, then select Scan."))
+            out.append(Issue("Could not confirm that the launcher is closed.", "Close it, then select Scan Again."))
     if any(b.startswith("proxy ") for b in blockers):
         out.append(Issue("The game may not load the chosen loader file.",
                          "Details has the exact reason. Choose another default loader in Settings, "
-                         "then select Scan."))
+                         "then select Scan Again."))
     if not out and blockers:  # never drop a blocker this module does not recognise
         out.extend(Issue(b) for b in blockers)
     return tuple(out)
 
 
 def failed_check(error: str) -> Issue:
-    return Issue("The safety checks could not run for this game.", "Select Scan to try again.")
+    return Issue("The safety checks could not run for this game.", "Select Scan Again to retry.")
 
 
 def readiness(game, compat: Compatibility, *, mode: str, live: tuple[Issue, ...] = (),
@@ -265,7 +265,7 @@ def readiness(game, compat: Compatibility, *, mode: str, live: tuple[Issue, ...]
     if warnings:
         return result(CAUTION, warnings[0].text, warnings)
     if mode == "apply":
-        return result(UNCHECKED, "Safety checks run when you select Apply configuration.", ())
+        return result(UNCHECKED, "Safety checks run before anything is written.", ())
     return result(REVIEW, "No blockers found in the last scan.", ())
 
 

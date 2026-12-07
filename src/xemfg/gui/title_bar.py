@@ -1,14 +1,14 @@
 """The single title row: logo and name, the Games / Settings tabs, and the window buttons."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QLinearGradient, QPainter, QPixmap
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QWidget
+from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QWidget
 
 from .theme import C
 
-HEIGHT = 40
-PAGES = ("Games", "Settings")
+HEIGHT = 44
+PAGES = ("Games", "Updates", "Maintenance", "Settings")
 
 # Segoe Fluent Icons (Windows 11) and Segoe MDL2 Assets (Windows 10) share these code points
 GLYPHS = {"min": "", "max": "", "restore": "", "close": ""}
@@ -45,6 +45,9 @@ def app_icon() -> QIcon:
 
 
 class TitleBar(QWidget):
+    """The single navigation row (approved v2): name, four text tabs with the active one underlined,
+    a count summary and, on a frameless window, the caption buttons."""
+
     page_requested = Signal(int)
     minimize_requested = Signal()
     maximize_toggled = Signal()
@@ -52,50 +55,45 @@ class TitleBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None, *, window_buttons: bool = True) -> None:
         super().__init__(parent)
-        self.setObjectName("titleBar")
+        self.setObjectName("nav")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(HEIGHT)
         row = QHBoxLayout(self)
-        row.setContentsMargins(12, 0, 0, 0)
+        row.setContentsMargins(20, 0, 0, 0)
         row.setSpacing(0)
 
         self.logo = QLabel()
         self.logo.setPixmap(logo_pixmap(20, self.devicePixelRatioF()))
         self.logo.setAccessibleName("XeMFG logo")
-        self.name = QLabel("XeMFG")
+        self.name = QLabel("XeMFG Helper")
         self.name.setObjectName("appName")
-        self.name.setContentsMargins(8, 0, 18, 0)
+        self.name.setContentsMargins(8, 0, 24, 0)
         row.addWidget(self.logo)
         row.addWidget(self.name)
 
         self.tabs = QButtonGroup(self)
         self.tabs.setExclusive(True)
+        self.tab_buttons: dict[str, QPushButton] = {}
         for i, text in enumerate(PAGES):
-            b = QToolButton()
-            b.setObjectName("navTab")
-            b.setText(text)
+            b = QPushButton(text)
+            b.setObjectName("nav_" + text.lower())
             b.setCheckable(True)
             b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             b.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
             b.setToolTip(f"{text} (Ctrl+{i + 1})")
             b.setAccessibleName(f"{text} page")
             self.tabs.addButton(b, i)
+            self.tab_buttons[text] = b
             row.addWidget(b)
         self.tabs.button(0).setChecked(True)
         self.tabs.idClicked.connect(self.page_requested)
 
-        # A small count overlay on the Settings tab. It is transparent to the mouse, so a click
-        # anywhere on the tab (badge included) navigates as usual.
-        self.settings_tab = self.tabs.button(1)
-        self.update_badge = QLabel(self.settings_tab)
-        self.update_badge.setObjectName("navBadge")
-        self.update_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.update_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.update_badge.setFixedHeight(16)
-        self.update_badge.hide()
-        self.settings_tab.installEventFilter(self)
-
         row.addStretch(1)  # the empty stretch is the drag area
+        self.counts = QLabel("")
+        self.counts.setObjectName("counts")
+        self.counts.setProperty("caption", True)
+        self.counts.setStyleSheet("color: #a6adba; font-size: 12px; padding-right: 16px;")
+        row.addWidget(self.counts)
 
         self._glyphs = GLYPHS if self._has_icon_font() else FALLBACK
         self.min_button = self._caption_button("min", "Minimize", "captionButton", self.minimize_requested)
@@ -104,6 +102,8 @@ class TitleBar(QWidget):
         for b in (self.min_button, self.max_button, self.close_button):
             b.setVisible(window_buttons)
             row.addWidget(b)
+        if not window_buttons:
+            row.addSpacing(20)
 
     @staticmethod
     def _has_icon_font() -> bool:
@@ -127,38 +127,16 @@ class TitleBar(QWidget):
     def set_page(self, index: int) -> None:
         self.tabs.button(index).setChecked(True)
 
-    def set_update_badge(self, count: int) -> None:
-        """Show a count of available component updates, or hide the badge when there are none."""
+    def set_update_count(self, count: int) -> None:
+        """"Updates (3)" when games have updates, plain "Updates" otherwise."""
         count = max(0, int(count))
-        self.update_badge.setText("99+" if count > 99 else str(count))
-        self.update_badge.setVisible(count > 0)
-        if count:
-            label = f"{count} component update{'s' if count != 1 else ''} available"
-            self.update_badge.setAccessibleName(label)
-            self.update_badge.setToolTip(label)
-            self.settings_tab.setToolTip(f"Settings (Ctrl+2) · {label}")
-            width = max(16, self.update_badge.sizeHint().width())
-            self.settings_tab.setMinimumWidth(self.settings_tab.sizeHint().width() + width + 8)
-            self._place_update_badge()
-            self.update_badge.raise_()
-        else:
-            self.update_badge.setAccessibleName("")
-            self.update_badge.setToolTip("")
-            self.settings_tab.setToolTip("Settings (Ctrl+2)")
-            self.settings_tab.setMinimumWidth(0)
+        button = self.tab_buttons["Updates"]
+        button.setText(f"Updates ({count})" if count else "Updates")
+        label = f"{count} game{'s have' if count != 1 else ' has'} an update available" if count else "Updates"
+        button.setAccessibleName(f"Updates page, {label}" if count else "Updates page")
 
-    def _place_update_badge(self) -> None:
-        if self.update_badge.isHidden():
-            return
-        width = max(16, self.update_badge.sizeHint().width())
-        self.update_badge.resize(width, 16)
-        self.update_badge.move(max(4, self.settings_tab.width() - width - 6),
-                               max(1, (self.settings_tab.height() - 16) // 2))
-
-    def eventFilter(self, watched, event) -> bool:
-        if watched is self.settings_tab and event.type() == QEvent.Type.Resize:
-            self._place_update_badge()
-        return super().eventFilter(watched, event)
+    def set_counts(self, text: str) -> None:
+        self.counts.setText(text)
 
     def set_maximized(self, maximized: bool) -> None:
         self.max_button.setText(self._glyphs["restore" if maximized else "max"])
@@ -171,4 +149,4 @@ class TitleBar(QWidget):
         if not self.rect().contains(pos):
             return False
         child = self.childAt(pos)
-        return child is None or child in (self.logo, self.name)
+        return child is None or child in (self.logo, self.name, self.counts)

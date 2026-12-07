@@ -23,31 +23,24 @@ def initials(title: str) -> str:
 
 @lru_cache(maxsize=256)
 def artwork(title: str, seed: int, width: int, height: int, dpr: float) -> QPixmap:
+    """The approved v2 placeholder: a soft gradient and the game's initials."""
     pm = QPixmap(round(width * dpr), round(height * dpr))
     pm.setDevicePixelRatio(dpr)
     pm.fill(Qt.GlobalColor.transparent)
-    hue = (seed * 47 + 200) % 360
-    top = QColor.fromHsv(hue, 150, 150)
-    bottom = QColor.fromHsv((hue + 40) % 360, 170, 60)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    rect = QRectF(0, 0, width, height)
-    clip = QPainterPath()
-    clip.addRoundedRect(rect, 3, 3)
-    p.setClipPath(clip)
     grad = QLinearGradient(QPointF(0, 0), QPointF(width, height))
-    grad.setColorAt(0, top)
-    grad.setColorAt(1, bottom)
-    p.fillRect(rect, grad)
-    p.setPen(QPen(QColor(255, 255, 255, 28), max(1.0, height / 40)))
-    for i in range(-height, width, max(8, height // 4)):  # faint diagonal lines
-        p.drawLine(QPointF(i, height), QPointF(i + height, 0))
+    grad.setColorAt(0, QColor.fromHsv((seed * 47) % 360, 120, 150))
+    grad.setColorAt(1, QColor.fromHsv((seed * 47 + 40) % 360, 160, 70))
+    p.setBrush(grad)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(QRectF(0, 0, width, height), 6, 6)
     font = QFont()
     font.setBold(True)
-    font.setPixelSize(max(10, int(min(width, height) * 0.38)))
+    font.setPixelSize(max(11, height // 4))
     p.setFont(font)
-    p.setPen(QColor(255, 255, 255, 220))
-    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, initials(title))
+    p.setPen(QColor("white"))
+    p.drawText(QRectF(0, 0, width, height), Qt.AlignmentFlag.AlignCenter, initials(title))
     p.end()
     return pm
 

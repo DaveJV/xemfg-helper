@@ -476,14 +476,10 @@ def _close_window(window, qtbot):
 
 def _assert_controls_recovered(window):
     page = window.settings_page
-    assert window.scan_button.isEnabled()
-    for button in (window.add_library, window.add_game, window.manage_libraries):
-        assert button.isEnabled()
-    assert window.config.isEnabled()
+    assert window.games.scan_btn.isEnabled() and window.games.add_game.isEnabled()
     assert page.sgdb_retry.isEnabled() and page.sgdb_clear.isEnabled()
     assert page.sgdb_opt_in.isEnabled()
-    assert page.updates_section.refresh.isEnabled()
-    assert window.table.isEnabled()
+    assert window.updates_page.check.isEnabled() and window.games.list.isEnabled()
     assert all(button.isEnabled() for button in window.title_bar.tabs.buttons())
 
 
@@ -505,7 +501,7 @@ def test_valid_key_with_real_worker_restores_every_control_and_fetch(qtbot, tmp_
 
     _assert_controls_recovered(window)
     assert page.sgdb_fetch.isEnabled()  # valid saved key + consent + a game missing art
-    window.title_bar.tabs.button(1).click()
+    window.title_bar.tabs.button(3).click()
     assert window.pages.currentWidget() is page
 
     # A stale request id must not disable anything or steal the active state.
@@ -585,10 +581,10 @@ def test_settings_page_key_is_masked_show_hide_validate_clear_and_links(qtbot):
     assert page.sgdb_show.isEnabled()
     page.sgdb_show.setChecked(True)
     assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Normal
-    assert page.sgdb_show.text() == "&Hide"
+    assert page.sgdb_show.text() == "Hide Key"
     page.sgdb_show.setChecked(False)
     assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Password
-    assert page.sgdb_show.text() == "&Show"
+    assert page.sgdb_show.text() == "Show Key"
 
     checked, cleared, opted = [], [], []
     page.sgdb_accept_key_requested.connect(checked.append)
@@ -603,13 +599,13 @@ def test_settings_page_key_is_masked_show_hide_validate_clear_and_links(qtbot):
     assert checked == ["test-key-123456"]  # the unchanged text is not checked again
     page.show_sgdb_key_result("Valid. Saved.", True)
     assert page.sgdb_key_status.text() == "Valid"
-    assert "34c38f" in page.sgdb_key_status.styleSheet()
+    assert "6fe0a3" in page.sgdb_key_status.styleSheet()
     page.show_sgdb(SgdbStatus(configured=True, key_present=True, opt_in=True,
                               storage="Windows Credential Manager"), (make_game(),))
     assert page.sgdb_key_status.text() == "Valid"  # survives the status refresh after saving
     page.show_sgdb_key_result("SteamGridDB rejected the API key (401).", False)
     assert page.sgdb_key_status.text().startswith("Not saved: ")
-    assert "f2b84b" in page.sgdb_key_status.styleSheet()
+    assert "f5c166" in page.sgdb_key_status.styleSheet()
     page.show_sgdb_key_result("SteamGridDB did not answer in time.", False, True)
     assert page.sgdb_key_status.text().startswith("Not saved, could not verify: ")
     page.sgdb_key.editingFinished.emit()
@@ -625,7 +621,7 @@ def test_settings_page_key_is_masked_show_hide_validate_clear_and_links(qtbot):
     assert cleared == [True] and page.sgdb_key.text() == ""
     # Clearing the field returns to the masked state and removes the reveal control.
     assert page.sgdb_key.echoMode() == QLineEdit.EchoMode.Password
-    assert page.sgdb_show.text() == "&Show"
+    assert page.sgdb_show.text() == "Show Key"
     assert not page.sgdb_show.isChecked()
     assert not page.sgdb_show.isEnabled()
 

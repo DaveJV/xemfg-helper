@@ -80,3 +80,26 @@ def test_unplanned_question_keeps_all_wording():
     review = decision_review(action="confirm", heading="Please confirm", sentence="Continue?")
     assert review.sentence == "Continue?" and review.groups == ()
     assert json.dumps(review.technical) == '""'
+
+
+def test_a_tall_review_keeps_its_buttons_on_screen(qtbot):
+    """A dialog that grows to fit its content must not push Cancel and confirm below the screen edge."""
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from xemfg.core.review import PlanReview, ReviewGroup, ReviewRow
+    from xemfg.gui.review_dialog import ReviewDialog
+
+    area = QApplication.primaryScreen().availableGeometry()
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    parent.setGeometry(area.left(), area.top() + area.height() // 2, area.width(), area.height() // 2 + 200)
+    parent.show()
+    rows = tuple(ReviewRow(f"file {i}", "Add") for i in range(60))
+    review = PlanReview("apply", "Set Up XeMFG for Test", "s", "ready", "Ready to confirm", "i",
+                        (ReviewGroup("changes", "Game files", rows),), confirm_label="Set Up XeMFG")
+    dialog = ReviewDialog(review, parent)
+    dialog.show()
+    qtbot.wait(50)
+    assert dialog.frameGeometry().bottom() <= area.bottom()
+    assert dialog.frameGeometry().top() >= area.top()
+    dialog.close()

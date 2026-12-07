@@ -161,8 +161,8 @@ def update_review(ctx, game, plan, *, label: str, current: str, target: str,
     return plan_review(
         plan,
         action="update",
-        heading=f"Update {label} for {game.title}?",
-        sentence="Close the game and its launcher, then confirm to replace the selected component.",
+        heading=f"Update XeMFG for {game.title}",
+        sentence="Close the game and its launcher, then confirm to replace the listed components.",
         impact=(f"{_file_impact(plan, exe_dir)}. Your recorded per-game configuration is preserved."
                 + (" Originals are backed up first." if backed_up else "")),
         current=(ReviewRow(label, current),),
@@ -171,7 +171,7 @@ def update_review(ctx, game, plan, *, label: str, current: str, target: str,
                              "Frame-generation input, Dynamic MFG target, FSR4 choice and spoofing stay recorded"),
                    ReviewRow("Other game files", "Not changed")),
         settings=_compare(state, new) if new else (),
-        confirm_label="Update component",
+        confirm_label="Update",
         technical=technical_text(plan, message),
     )
 
@@ -210,12 +210,12 @@ def game_review(ctx, game, plan, *, action: str, message: str) -> PlanReview:
                      ReviewRow(INI, "Not edited", "Your other lines and sections stay yours"),
                      *_kept_rows(new.get("files", {}))]
         return plan_review(
-            plan, heading=f"Adopt the existing setup for {game.title}?",
+            plan, heading=f"Manage Setup for {game.title}",
             sentence="Close the game and its launcher, then confirm to let XeMFG Helper manage this setup.",
             impact="Only the install record and the helper registry are written. No game files or settings change.",
             current=(ReviewRow("Management", "Manual XeMFG setup", "Not managed by XeMFG Helper"),),
             new=rows, new_title="Setup to record", preserved=preserved,
-            confirm_label="Adopt existing setup", **common)
+            confirm_label="Manage Setup", **common)
 
     if edits_ini:
         preserved.append(ReviewRow(f"Other {INI} settings", UNCHANGED))
@@ -230,22 +230,25 @@ def game_review(ctx, game, plan, *, action: str, message: str) -> PlanReview:
                        for op in plan.ops)
         outcome = "Originals are put back from backup" if restores else "No original files need putting back"
         return plan_review(
-            plan, heading=f"Restore original files for {game.title}?",
+            plan, heading=f"Remove XeMFG from {game.title}",
             sentence="Close the game and its launcher, then confirm to remove the XeMFG setup.",
             impact=f"{_file_impact(plan, exe_dir)}. The XeMFG install record and its backups are removed.",
             current=before, current_title="Installed now",
             new=(ReviewRow("XeMFG setup", "Removed", outcome, INFO),),
-            new_title="After restoring", preserved=preserved, confirm_label="Restore original files", **common)
+            new_title="After removing", preserved=preserved, confirm_label="Remove XeMFG", **common)
 
     preserved += _kept_rows(new.get("files", {})) if new else ()
+    verb = "Repair" if action == "repair" else ("Save Changes" if current is not None else "Set Up XeMFG")
     if (ctx.host.name != "windows" and getattr(ctx.host, "writes_launch_options", True)
             and not game.launch_target):
         warnings.append("No launcher entry can be updated. Add the launch option shown in the technical "
                         "details yourself.")
     backed_up = any(op.kind == "copy" and (exe_dir / ".xemfg" / "backups") in op.dest.parents for op in plan.ops)
     return plan_review(
-        plan, heading=f"Apply configuration to {game.title}?",
+        plan, heading=(f"Repair XeMFG for {game.title}" if verb == "Repair" else
+                       f"Save Changes for {game.title}" if verb == "Save Changes" else
+                       f"Set Up XeMFG for {game.title}"),
         sentence="Close the game and its launcher, then confirm to write these changes.",
         impact=f"{_file_impact(plan, exe_dir)}." + (" Originals are backed up first." if backed_up else ""),
         new=_compare(current, new) if new else (), new_title="Configuration", preserved=preserved,
-        warnings=warnings, confirm_label="Apply configuration", **common)
+        warnings=warnings, confirm_label=verb, **common)

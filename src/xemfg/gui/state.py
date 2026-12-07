@@ -6,10 +6,6 @@ from dataclasses import replace
 from ..version import project_version
 from .contracts import ConfigSelection, GameEntry, LocalStatus, RenderGpu, Snapshot
 
-# table columns, left to right
-TITLE, COMPATIBILITY, SETUP, API, EXECUTABLE, INSTALL_DIR, INSTALLED = range(7)
-COLUMNS = ("Game", "Compatibility", "Setup", "API", "Executable", "Install folder", "XeMFG")
-
 def installation_label(game):
     status = game.optiscaler
     if status.openfg:
@@ -44,7 +40,7 @@ def eligible_update_count(status: LocalStatus | None) -> int:
     return len(seen)
 
 
-def _offers_updates(game) -> bool:
+def offers_updates(game) -> bool:
     """Whether the Updates section would offer this game an actionable update now.
 
     Unknown management state (a locked or non-production context) keeps the known row; a scan that
@@ -86,34 +82,25 @@ def without_applied_update(status: LocalStatus | None, request) -> LocalStatus |
     return replace(remaining, summary=_recount_summary(remaining))
 
 
+def without_game_updates(status: LocalStatus | None, key: str) -> LocalStatus | None:
+    """The last known live status after every component update of one game succeeded."""
+    if status is None:
+        return None
+    remaining = replace(status, games=tuple(item for item in status.games if item.game_key != key))
+    return replace(remaining, summary=_recount_summary(remaining))
+
+
 def reconcile_updates(status: LocalStatus | None, games) -> LocalStatus | None:
     """Drop known update rows for games that are gone, blocked or OpenFG-conflicted."""
     if status is None or not status.live:
         return status
     by_key = {game.key: game for game in games}
     kept = tuple(item for item in status.games
-                 if not item.game_key or _offers_updates(by_key.get(item.game_key)))
+                 if not item.game_key or offers_updates(by_key.get(item.game_key)))
     if kept == status.games:
         return status
     remaining = replace(status, games=kept)
     return replace(remaining, summary=_recount_summary(remaining))
-
-
-def _sort_key(game: GameEntry, column: int):
-    title = game.title.casefold()
-    if column == COMPATIBILITY:
-        return (game.compatibility.rank, title)
-    if column == SETUP:
-        return (game.setup.rank, game.compatibility.rank, title)
-    if column == INSTALLED:
-        return (installation_label(game), title)
-    if column == API:
-        return (game.api_text.casefold(), title)
-    if column == EXECUTABLE:
-        return (game.executable.casefold(), title)
-    if column == INSTALL_DIR:
-        return (game.install_dir.casefold(), title)
-    return (title,)
 
 
 def fsr4_visible(gpu: RenderGpu, game: GameEntry | None) -> bool:
@@ -130,22 +117,24 @@ class GamesState:
 
     def __init__(self, snapshot: Snapshot) -> None:
         self.query = ""
-        self.sort_column = COMPATIBILITY
-        self.sort_descending = False
+        self.filter = "all"
+        self.hide_unsupported = False
         self.selected_key: str | None = None
-        self._applied: dict[str, ConfigSelection] = {}  # what Apply last accepted, per game
+        self.resolver = None  # game -> lifecycle.View, installed by the window (it knows busy/dirty/stale)
+        self._applied: dict[str, ConfigSelection] = {}  # what the last confirmed change left on disk
         self._drafts: dict[str, ConfigSelection] = {}
         self.load(snapshot)
 
     # ---------------------------------------------------------------- data
 
     def load(self, snapshot: Snapshot) -> None:
-        """Take a new scan. Unapplied drafts of games that are still there survive a rescan."""
+        """Take a new scan. Unsaved drafts of games that are still there survive a rescan."""
         self.snapshot = snapshot
         self._by_key = {g.key: g for g in snapshot.games}
         self._applied = {g.key: g.current for g in snapshot.games if g.current is not None}
         self._drafts = {k: v for k, v in self._drafts.items() if k in self._applied}
-        self._keep_selection_visible()
+        if self.selected_key not in self._by_key:
+            self.selected_key = None
 
     @property
     def gpu(self) -> RenderGpu:
@@ -154,32 +143,49 @@ class GamesState:
     def game(self, key: str | None) -> GameEntry | None:
         return self._by_key.get(key) if key else None
 
-    # ---------------------------------------------------------------- search and sort
+    # ---------------------------------------------------------------- lifecycle views, filters, search
+
+    def view(self, game: GameEntry):
+        from . import lifecycle
+        if self.resolver is not None:
+            return self.resolver(game)
+        return lifecycle.view_of(game, self.snapshot.gpu, lifecycle.Ctx())
+
+    def base_of(self, game: GameEntry) -> str:
+        return self.view(game).base
+
+    def universe(self) -> list[GameEntry]:
+        """The games the filter counts describe: everything, minus hidden Unsupported when asked."""
+        from . import lifecycle
+        return [g for g in self.snapshot.games
+                if not (self.hide_unsupported and self.base_of(g) == lifecycle.UNSUPPORTED)]
+
+    def counts(self) -> dict[str, int]:
+        from . import lifecycle
+        out = {key: 0 for key, _ in lifecycle.FILTERS}
+        universe = self.universe()
+        out["all"] = len(universe)
+        for game in universe:
+            out[lifecycle.FILTER_OF[self.base_of(game)]] += 1
+        return out
 
     def set_query(self, query: str) -> None:
         self.query = query
-        self._keep_selection_visible()
-
-    def _keep_selection_visible(self) -> None:
-        visible = self.visible()
-        if self.selected_key not in {g.key for g in visible}:
-            self.selected_key = visible[0].key if visible else None
 
     def matches(self, game: GameEntry) -> bool:
+        from . import lifecycle
+        base = self.base_of(game)
+        if self.hide_unsupported and base == lifecycle.UNSUPPORTED:
+            return False
+        if self.filter != "all" and lifecycle.FILTER_OF[base] != self.filter:
+            return False
         terms = self.query.casefold().split()
-        hay = " ".join((game.title, installation_label(game), game.compatibility.label, game.setup.label, game.setup_label, game.api_text, game.executable,
-                        game.install_dir, game.optiscaler.summary)).casefold()
+        status = " ".join(text for text, _ in self.view(game).badges)
+        hay = f"{game.title} {game.source} {game.install_dir} {game.executable} {status}".casefold()
         return all(t in hay for t in terms)
 
-    def sort_by(self, column: int, descending: bool | None = None) -> None:
-        """Sort by a column; without `descending`, the same column flips and a new one starts ascending."""
-        if descending is None:
-            descending = not self.sort_descending if column == self.sort_column else False
-        self.sort_column, self.sort_descending = column, descending
-
     def visible(self) -> list[GameEntry]:
-        rows = [g for g in self.snapshot.games if self.matches(g)]
-        return sorted(rows, key=lambda g: _sort_key(g, self.sort_column), reverse=self.sort_descending)
+        return sorted((g for g in self.snapshot.games if self.matches(g)), key=lambda g: g.title.casefold())
 
     # ---------------------------------------------------------------- selection
 
@@ -219,20 +225,13 @@ class GamesState:
             self._applied[key] = self._drafts.pop(key)
 
     def restore(self, key: str) -> None:
-        """Drop unapplied changes; the selectors go back to the last applied configuration."""
+        """Drop unsaved changes; the selectors go back to the last saved configuration."""
         self._drafts.pop(key, None)
 
     # ---------------------------------------------------------------- status line
 
-    def counts(self) -> tuple[int, int, int]:
-        """(games, shown, compatible): compatible is an estimated tier, not installation readiness."""
+    def summary_text(self) -> str:
         games = self.snapshot.games
-        return len(games), len(self.visible()), sum(1 for g in games if g.compatibility.ready)
-
-    def status_text(self) -> str:
-        total, shown, compatible = self.counts()
-        games = f"{total} game" + ("" if total == 1 else "s")
-        if shown != total:
-            games = f"{shown} of {games} shown"
-        blocked = sum(1 for g in self.snapshot.games if g.compatibility.ready and g.setup_blocked)
-        return f"{games}  ·  {compatible} compatible" + (f"  ·  {blocked} of those blocked now" if blocked else "")
+        installed = sum(1 for g in games if self.base_of(g) in ("on", "update", "repair"))
+        ready = sum(1 for g in games if self.base_of(g) in ("ready", "ready_warn"))
+        return f"{len(games)} {'game' if len(games) == 1 else 'games'}  ·  {installed} installed  ·  {ready} ready"

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0-beta.9 - unreleased
+
+- New Games, Updates, Maintenance and Settings layout (approved v2 design). One lifecycle state per game (Ready, Action Needed, Conflict Detected, Unsupported, Existing Setup Detected, Installed with Update Available or Repair Needed, Read Only) computed once from the scan evidence, with one primary action and the reason for every disabled action.
+- Actions use plain verbs: Set Up XeMFG, Preview Changes, Save Changes, Discard Changes, Manage Setup, Update, Repair, Remove XeMFG. Every write still shows its exact plan first; Cancel is the default.
+- Added Repair, Status Report, Diagnostics, Doctor, Select Several Games, and read-only Prune and Clean-Up previews. Switching the frame generation input or FSR4 DLL runs the same previewed Save Changes plan.
+- Update availability moved from Settings to its own page. Update applies every newer component of a game in one plan; single-component updates are command line only.
+- Fixed confirmation dialogs opening with their buttons below the screen edge, and focus moving into a setting after an action.
+
 ## 0.4.0-beta.8 - unreleased
 
 - Disable the SteamGridDB API key reveal control while the field is empty.

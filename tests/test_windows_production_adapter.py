@@ -86,21 +86,19 @@ def test_production_adapter_gui_preview_cancel_apply_restore(nat, tmp_path, ui_w
     window, worker = ui_window(factory)
     prompts = []
     window.confirm_prompt = lambda text: prompts.append(text) or False
-    window.table.select_key(game.key)
-    window.state.select(game.key)
-    window._refresh_selected()
-    window.config.advanced_toggle.setChecked(True)
-    assert window.config.fsr4.count() > 0
-    values = [str(window.config.fsr4.itemData(i)) for i in range(window.config.fsr4.count())]
+    window._select(game.key)
+    window.games.adv_toggle.setChecked(True)
+    assert window.games.cb_fsr4.count() > 0
+    values = [str(window.games.cb_fsr4.itemData(i)) for i in range(window.games.cb_fsr4.count())]
     desired = "official:4.1.1.9000" if "official:4.1.1.9000" in values else "official"
     window.state.set_draft(game.key, "fsr4", desired)
-    window._refresh_selected()
+    window._render_games()
     chosen = desired
     assert window.config.apply.isEnabled(), window.status_left.text()
     window.config.apply.click()
     finish(qtbot, window)
     assert snap(root) == before and GameState.load(root) is None
-    assert any("Apply configuration" in p for p in prompts), window.status_left.text()
+    assert any("Set Up XeMFG" in p for p in prompts), window.status_left.text()
 
     window.confirm_prompt = lambda text: prompts.append(text) or True
     window.config.apply.click()
@@ -124,7 +122,7 @@ def test_production_adapter_gui_preview_cancel_apply_restore(nat, tmp_path, ui_w
         before[r"OptiScaler\amd_fidelityfx_upscaler_dx12.dll"]
     assert "dxgi.dll" not in after
     assert ini.Ini(ini.read_text(root / "OptiScaler.ini")).get("Mine", "Tweak") == "5"
-    assert "Restore original files" in prompts[-1]
+    assert "Remove XeMFG" in prompts[-1]
 
 
 @native_only

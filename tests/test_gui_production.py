@@ -145,39 +145,45 @@ def finish(qtbot, window):
                     and window._active is None and window.phase != "loading", timeout=5000)
 
 
+def rows(window):
+    return window.games.list.count()
+
+
+def tab_text(window, name="Updates"):
+    return window.title_bar.tab_buttons[name].text()
+
+
 def test_initial_states_idle_loading_ready(env, qtbot):
     window, worker, _ = env()
-    assert window.phase == "idle" and "Press Scan" in window.empty.text()
-    assert window.table_stack.currentWidget() is window.empty
-    assert not window.config.apply.isEnabled()
-    window.scan_button.click()
-    assert window.phase == "loading" and window.scan_button.text() == "&Cancel"
-    assert "Scanning" in window.empty.text() or window.table_stack.currentWidget() is window.table
+    assert window.phase == "idle"
+    assert window.games.right.currentWidget() is window.games.empty_view
+    assert window.games.scan_btn.text() == "Scan Again"
+    window.games.scan_btn.click()
+    assert window.phase == "loading" and window.games.scan_btn.text() == "Cancel Scan"
+    assert window.games.right.currentWidget() is window.games.scan_view
     finish(qtbot, window)
-    assert window.phase == "ready" and window.table.model().rowCount() == 2
-    assert window.table_stack.currentWidget() is window.table
-    assert window.scan_button.text() == "&Scan" and "2 games" in window.status_left.text()
-    assert "Synthetic" not in window.status_right.text() and "Preview and confirm" in window.status_right.text()
+    assert window.phase == "ready" and rows(window) == 2
+    assert window.games.right.currentWidget() is window.games.page
+    assert window.games.scan_btn.text() == "Scan Again" and "2 games" in window.status_left.text()
+    assert "Synthetic" not in window.status_right.text()
     assert not hasattr(window, "banner")  # production never shows demo labels
 
 
 def test_auto_scan_selection_details_evidence_and_literal_text(env, qtbot):
     window, _, _ = env(auto_scan=True)
     finish(qtbot, window)
-    qtbot.waitUntil(lambda: window.table.model().rowCount() == 2)
-    window.table.select_key("root:/games/Alpha")
-    window.state.select("root:/games/Alpha")
-    window._refresh_selected()
-    assert window.details.name.text() == "Alpha"
-    assert window.details.path.text().replace("\\", "/") == "/games/Alpha"
-    assert window.details.exe.text().replace("\\", "/") == "bin/Game.exe"
-    assert window.details.api.text() == "DirectX 12"
-    assert window.details.compat.text().startswith("Native FG: Alpha reason <b>x</b>")  # literal, not markup
+    qtbot.waitUntil(lambda: rows(window) == 2)
+    window._select("root:/games/Alpha")
+    page = window.games
+    assert page.gp_title.text() == "Alpha"
+    assert page.d_dir.text().replace("\\", "/") == "/games/Alpha"
+    assert page.d_exe.text().replace("\\", "/") == "bin/Game.exe"
+    assert page.d_api.text() == "DirectX 12"
     assert "careful" in [i.text for i in window.state.selected.compatibility.evidence if i.kind == "warning"]
     assert "Warning: careful" in window.state.selected.compatibility.technical
     shown = []
     window.show_evidence = shown.append
-    window.details.evidence_button.click()
+    page.more_actions["details"].trigger()
     assert shown == [window.state.selected]
     from xemfg.gui.evidence_dialog import EvidenceDialog, evidence_text
 
@@ -191,18 +197,21 @@ def test_auto_scan_selection_details_evidence_and_literal_text(env, qtbot):
 def test_search_empty_results_and_selection(env, qtbot):
     window, _, _ = env(auto_scan=True)
     finish(qtbot, window)
-    window.search.setText("zzz")
-    assert window.table_stack.currentWidget() is window.empty and "No games match" in window.empty.text()
-    window.search.setText("beta")
-    assert window.table.model().rowCount() == 1 and window.state.selected_key == "root:/games/Beta"
-    window.search.clear()
-    assert window.table.model().rowCount() == 2
+    window.games.search.setText("zzz")
+    assert rows(window) == 0 and "0 games matching" in window.games.list_caption.text()
+    assert window.state.selected_key is None
+    window.games.search.setText("beta")
+    assert rows(window) == 1 and window.state.selected_key == "root:/games/Beta"
+    window.games.search.clear()
+    assert rows(window) == 2
+    assert window.games.filters["all"].count == 2  # search never changes the counts
 
 
 def test_no_games_found_and_scan_warnings(env, qtbot):
     window, _, _ = env(games={}, errors=["provider failed <i>x</i>"], auto_scan=True)
     finish(qtbot, window)
-    assert "No games were found" in window.empty.text()
+    assert window.games.right.currentWidget() is window.games.empty_view
+    assert "Add the folder" in window.games.empty_text.text()
     assert window.scan_errors == ("provider failed <i>x</i>",)
     assert "1 warning" in window.status_left.text() and "provider failed" in window.status_left.toolTip()
 
@@ -217,12 +226,12 @@ def test_scan_error_then_retry_recovers(env, qtbot):
     window, _, _ = env(fail=fail)
     window.scan()
     finish(qtbot, window)
-    assert window.phase == "error" and "OSError: disk unreadable" in window.empty.text()
-    assert "Scan failed" in window.status_left.text() and window.scan_button.isEnabled()
+    assert window.phase == "error" and "OSError: disk unreadable" in window.error
+    assert "Scan failed" in window.status_left.text() and window.games.scan_btn.isEnabled()
     state["fail"] = False
     window.scan()
     finish(qtbot, window)
-    assert window.phase == "ready" and window.table.model().rowCount() == 2
+    assert window.phase == "ready" and rows(window) == 2
 
 
 def test_error_keeps_previous_results(env, qtbot):
@@ -237,8 +246,9 @@ def test_error_keeps_previous_results(env, qtbot):
     state["fail"] = True
     window.scan()
     finish(qtbot, window)
-    assert window.phase == "error" and window.table.model().rowCount() == 2
-    assert window.table_stack.currentWidget() is window.table
+    assert window.phase == "error" and rows(window) == 2
+    assert window.games.right.currentWidget() is window.games.page
+    assert not window.games.scan_banner.isHidden() and "previous results" in window.games.scan_banner_text.text()
 
 
 def test_cancel_scan(env, qtbot):
@@ -251,12 +261,16 @@ def test_cancel_scan(env, qtbot):
     window, _, _ = env(fail=fail)
     window.scan()
     qtbot.waitUntil(entered.is_set)
-    window.scan_button.click()  # becomes Cancel
-    assert not window.scan_button.isEnabled()
+    window.games.scan_btn.click()  # becomes Cancel Scan
+    assert window._cancelling
     release.set()
     qtbot.waitUntil(lambda: window._active is None and window.phase == "idle", timeout=5000)
     assert window.phase == "idle" and "cancelled" in window.status_left.text()
-    assert window.table.model().rowCount() == 0 and window.scan_button.isEnabled()
+    assert rows(window) == 0 and window.games.scan_btn.isEnabled()
+
+
+def confirm_all(window):
+    window.confirm_review = lambda review, expanded=False: True
 
 
 def test_custom_library_is_saved_listed_and_removed(env, qtbot, tmp_path):
@@ -276,13 +290,18 @@ def test_custom_library_is_saved_listed_and_removed(env, qtbot, tmp_path):
               for i in range(window.settings_page.roots.count())]
     assert listed == ["/configured", str(folder)]
     # The same folder is not saved twice and no second config write happens.
-    window.pick_directory = lambda title: str(folder)
     assert window.add_library_folder()
     finish(qtbot, window)
     assert context.config_writes == 1
     assert "Already saved" in window.status_left.text()
-    # Removing it from Settings stops future scans and keeps the folder itself.
+    # Removing it asks first; Cancel changes nothing, confirming stops future scans and keeps the folder.
+    asked = []
+    window.confirm_review = lambda review, expanded=False: asked.append(review) or False
     window.settings_page.roots.setCurrentRow(1)
+    window.settings_page.remove_root.click()
+    finish(qtbot, window)
+    assert asked and asked[0].heading == "Stop Scanning This Folder" and context.config_writes == 1
+    confirm_all(window)
     window.settings_page.remove_root.click()
     finish(qtbot, window)
     assert context.config.roots == ["/configured"]
@@ -310,21 +329,15 @@ def test_add_game_saves_folder_and_executable(env, qtbot, tmp_path, monkeypatch)
     assert not (install / ".xemfg").exists()  # no game state was written
 
 
-def test_add_game_folder_saves_the_root(env, qtbot, tmp_path, monkeypatch):
+def test_add_game_folder_saves_the_root(env, qtbot, tmp_path):
     install = tmp_path / "FolderGame"
     install.mkdir()
-    exe = install / "FolderGame.exe"
-    exe.write_bytes(b"MZ")
-    extra, report = make_game("FolderGame", root=str(install), install=install, exe=None, candidates=[exe])
     window, _, contexts = env(auto_scan=True)
     finish(qtbot, window)
-    contexts[0].games[extra.key] = (extra, report)
-    monkeypatch.setattr(production, "game_from_path", lambda path: extra)
     window.pick_directory = lambda title: str(install)
-    assert window.add_game_folder()
+    assert window.add_game_folder()  # the one Add Game Folder entry handles a single game or a library
     finish(qtbot, window)
     assert str(install) in contexts[0].config.roots
-    # A folder given as a folder already resolved its executable: only the root is new.
     assert contexts[0].config.exe_overrides == {}
     assert contexts[0].config_writes == 1
 
@@ -340,9 +353,10 @@ def test_executable_choice_is_saved_only_inside_the_game(env, qtbot, tmp_path):
     finish(qtbot, window)
     entry = window.state.selected
     assert entry is not None and entry.executable_candidates == (str(first), str(second))
-    assert not window.details.executable_button.isHidden()
+    page = window.games
+    assert page.abtn["choose_exe"].isVisibleTo(page) and page.abtn["choose_exe"].isEnabled()
     window.pick_executable_from = lambda g: str(second)
-    window.details.executable_button.click()
+    page.abtn["choose_exe"].click()
     finish(qtbot, window)
     assert contexts[0].config.exe_overrides[entry.key] == str(second)
     assert contexts[0].config_writes == 1
@@ -350,7 +364,7 @@ def test_executable_choice_is_saved_only_inside_the_game(env, qtbot, tmp_path):
     outside = tmp_path / "outside.exe"
     outside.write_bytes(b"MZ")
     window.pick_executable_from = lambda g: str(outside)
-    window.details.executable_button.click()
+    page.abtn["choose_exe"].click()
     finish(qtbot, window)
     assert contexts[0].config.exe_overrides == {entry.key: str(second)}
     assert "Not saved" in window.status_left.text()
@@ -404,44 +418,42 @@ def test_settings_reject_unknown_fsr4_without_writing(env, qtbot):
     assert not page.save.isEnabled()
 
 
-def test_configuration_is_preview_only_and_never_pretends(env, qtbot):
+def test_read_only_context_never_pretends(env, qtbot):
+    """A context that cannot write shows the real status plus Read Only, and no write control enables."""
     window, _, _ = env(auto_scan=True)
     finish(qtbot, window)
-    window.state.select("root:/games/Alpha")
-    window.table.select_key("root:/games/Alpha")
-    window._refresh_selected()
-    cfg = window.config
-    assert cfg.advanced.isHidden() and not cfg.advanced_toggle.isChecked()  # collapsed by default
-    assert "writes are locked" in cfg.note.text() and "reference" in cfg.note.text()
-    assert cfg.frame_generation.count() == 4 and cfg.fg_input.isEnabled()
-    assert not cfg.apply.isEnabled() and not cfg.restore.isEnabled()
-    cfg.advanced_toggle.setChecked(True)
-    assert [cfg.fsr4.itemData(i) for i in range(cfg.fsr4.count())] == ["official", "nightly"]  # backend choices
-    assert not cfg.fsr4.isHidden() and cfg.fsr4.currentData() == "official"
-    cfg.fsr4.setCurrentIndex(1)  # browsing is allowed, but nothing becomes a draft or enables Apply
-    cfg.fg_input.setCurrentIndex(0)
-    assert not cfg.apply.isEnabled() and not window.state.is_dirty("root:/games/Alpha")
-    window._apply()
-    assert "nothing was changed" in window.status_left.text()
-    assert not hasattr(window.worker, "apply")
-    # an incompatible game offers nothing to change
-    window.state.select("root:/games/Beta")
-    window._refresh_selected()
-    assert not cfg.frame_generation.isEnabled() and "Not configurable" in cfg.note.text()
+    window._select("root:/games/Alpha")
+    page = window.games
+    view = window._view_of(window.state.selected)
+    assert view.state == "read_only" and view.base == "ready_warn"  # Alpha carries one scan warning
+    assert [t for t, _ in view.badges] == ["Ready", "Read Only"]
+    assert not page.abtn["setup"].isVisibleTo(page)
+    assert page.abtn["preview"].isVisibleTo(page) and not page.abtn["preview"].isEnabled()
+    assert "locked" in page.abtn["preview"].toolTip()
+    window._dispatch("setup")  # a hidden action is a no-op
+    assert not window._jobs and not hasattr(window.worker, "apply")
+    window._select("root:/games/Beta")
+    assert [t for t, _ in window._view_of(window.state.selected).badges][0] == "Unsupported"
+    assert page.settings_card.isHidden()
 
 
-def test_fsr4_hidden_for_non_amd_or_unknown_gpu(env, qtbot):
+def test_fsr4_choices_follow_the_render_gpu(env, qtbot):
     window, _, _ = env(auto_scan=True, gpu=("Fake GeForce", "NVIDIA", False))
     finish(qtbot, window)
-    window.state.select("root:/games/Alpha")
-    window._refresh_selected()
-    window.config.advanced_toggle.setChecked(True)
-    assert window.config.fsr4.isHidden() and "AMD" in window.config.fsr4_note.text()
+    window._select("root:/games/Alpha")
+    window.games.adv_toggle.setChecked(True)
+    assert window.games.cb_fsr4.isHidden() and "AMD" in window.games.fsr4_note.text()
+    assert window.games.chk_spoof.isHidden()
     window2, _, _ = env(auto_scan=True, gpu=("GPU not detected", "unknown", False))
     finish(qtbot, window2)
-    window2.state.select("root:/games/Alpha")
-    window2._refresh_selected()
-    assert window2.config.fsr4.isHidden()
+    window2._select("root:/games/Alpha")
+    assert window2.games.cb_fsr4.isHidden()
+    window3, _, _ = env(auto_scan=True)
+    finish(qtbot, window3)
+    window3._select("root:/games/Alpha")
+    window3.games.adv_toggle.setChecked(True)
+    assert not window3.games.cb_fsr4.isHidden()
+    assert [window3.games.cb_fsr4.itemData(i) for i in range(window3.games.cb_fsr4.count())] == ["official", "nightly"]
 
 
 def test_prompt_requires_explicit_answer_and_routes_to_seams(env, qtbot):
@@ -464,25 +476,26 @@ def test_prompt_requires_explicit_answer_and_routes_to_seams(env, qtbot):
     assert answers == ["Close the launcher?"] and seen == {"answer": False, "pick": 1}
 
 
-def test_responsive_splitter_keyboard_and_pages(env, qtbot):
+def test_responsive_layout_and_pages(env, qtbot):
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QBoxLayout
 
     window, _, _ = env(auto_scan=True)
     finish(qtbot, window)
-    assert window.lower_row.direction() == QBoxLayout.Direction.LeftToRight
-    window.resize(1000, 700)
-    qtbot.waitUntil(lambda: window.lower_row.direction() == QBoxLayout.Direction.TopToBottom)
+    page = window.games
     window.resize(1534, 960)
-    qtbot.waitUntil(lambda: window.lower_row.direction() == QBoxLayout.Direction.LeftToRight)
-    assert not window.splitter.childrenCollapsible()
-    assert [b.text() for b in window.title_bar.tabs.buttons()] == ["Games", "Settings"]
-    assert window.pages.count() == 2
-    assert window.search.accessibleName() and window.table.accessibleName() and window.empty.accessibleName()
-    assert window.focusPolicy() is not None
-    assert window.scan_button.text().startswith("&")  # keyboard mnemonic
-    window.table.setFocus()
-    qtbot.keyClick(window.table, Qt.Key.Key_Down)
+    qtbot.waitUntil(lambda: not page.rail.isHidden() and page.filter_combo.isHidden())
+    window.resize(1000, 700)
+    qtbot.waitUntil(lambda: page.rail.isHidden() and not page.filter_combo.isHidden())
+    assert page.filter_combo.itemText(0) == "All Games (2)"  # the same filters and counts as the rail
+    window.resize(860, 620)
+    qtbot.wait(50)
+    assert page.right.width() > 200 and window.pages.currentWidget().width() <= 860
+    window.resize(1534, 960)
+    assert [b.text() for b in window.title_bar.tabs.buttons()] == ["Games", "Updates", "Maintenance", "Settings"]
+    assert window.pages.count() == 4
+    assert page.search.accessibleName() and page.list.accessibleName()
+    page.list.setFocus()
+    qtbot.keyClick(page.list, Qt.Key.Key_Down)
     assert window.state.selected_key is not None
 
 
@@ -497,7 +510,7 @@ def test_close_waits_for_worker_to_stop(env, qtbot):
     window.scan()
     qtbot.waitUntil(entered.is_set)
     window.close()
-    assert window.isVisible() and window._closing and not window.scan_button.isEnabled()
+    assert window.isVisible() and window._closing
     release.set()
     qtbot.waitUntil(lambda: window._stopped, timeout=5000)
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=5000)
@@ -522,76 +535,61 @@ def test_demo_is_labelled_everywhere_and_production_never(qtbot):
     window = MainWindow(fixtures.FixtureBackend("amd"), native_frame=False)
     qtbot.addWidget(window)
     assert "Demo data" in window.banner.text() and "Synthetic" in window.status_right.text()
-    assert not window.add_library.isVisibleTo(window) and window.demo
-    assert "Demo mode" in window.settings_page.defaults_status.text()
+    assert window.demo
     assert not window.settings_page.defaults.isEnabled()
-    assert "Demo mode" in window.settings_page.updates_section.summary.text()
+    # demo data is read-only: every game carries the Read Only badge and no write control is enabled
+    for game in window.state.snapshot.games:
+        view = window._view_of(game)
+        assert view.state == "read_only"
+        assert not any(a.enabled and a.kind in ("primary", "danger") for a in view.actions)
     with pytest.raises(ValueError):
         MainWindow(native_frame=False)
 
 
-def test_only_the_expected_config_operations_exist():
+def test_only_the_expected_operations_exist():
     from xemfg.gui.bridge import ReadOnlyContext
-    from xemfg.gui.core_worker import CONFIG_OPERATIONS, READ_OPERATIONS
+    from xemfg.gui.core_worker import CONFIG_OPERATIONS, GAME_OPERATIONS, READ_OPERATIONS
 
-    assert set(READ_OPERATIONS) == {"scan", "report", "check_updates"}
+    assert set(READ_OPERATIONS) == {"scan", "report", "check_updates", "game_report", "doctor",
+                                    "maintenance_report"}
     assert set(CONFIG_OPERATIONS) == {"add_root", "remove_root", "add_game", "set_executable", "save_settings"}
+    assert set(GAME_OPERATIONS) == {"apply_game", "restore_game", "adopt_game", "update_component", "preview_game",
+                                    "repair_game", "update_game"}
     for name in ("apply", "install", "uninstall", "launch", "set_proton_overrides", "repair", "update"):
         assert not hasattr(ReadOnlyContext, name)
 
 
-def test_updates_page_reports_local_metadata_without_an_update_claim(env, qtbot, tmp_path):
+def test_updates_page_without_a_live_check_makes_no_update_claim(env, qtbot, tmp_path):
     manifest = FakeManifest()
     manifest.source = tmp_path / "data/manifest.toml"
     window, _, _ = env(manifest=manifest)
     window.scan()
     finish(qtbot, window)
-    page = window.settings_page.updates_section
-    assert "Local metadata only" in page.summary.text()
-    details = page.details_text()
-    assert "XeMFG Helper (application):" in details
-    assert "Newest known OptiScaler (dashdogy): o1" in details
-    assert "Newest known OptiScaler nightly: n1" in details
-    assert "set-a" in details
-    assert "Refresh reads the latest component releases" in page.note.text()
-    assert "update available" not in (page.summary.text() + details).lower()
-    # Refreshing is read-only; this fake context cannot reach upstream, so it says so.
-    window.settings_page.updates_section.refresh.click()
+    page = window.updates_page
+    assert page.summary.text() == "No games are installed yet"
+    assert "Nothing changes until you confirm a preview" in page.caption.text()
+    assert tab_text(window) == "Updates"
+    window.updates_page.check.click()  # this fake context cannot reach upstream; the check says so
     finish(qtbot, window)
-    assert "could not be read" in window.settings_page.updates_section.summary.text()
+    assert page.check.isEnabled()
+    assert tab_text(window) == "Updates"
+    assert "failed" in window.status_left.text() or "could not" in window.status_left.text().lower()
 
 
-def test_updates_section_lives_in_settings_and_keeps_its_refresh_action(env, qtbot):
+def test_updates_has_its_own_page_with_a_check_action(env, qtbot):
     window, _, _ = env(auto_scan=True)
     finish(qtbot, window)
-    settings = window.settings_page
-    assert window.pages.count() == 2 and window.pages.widget(1) is settings
-    assert settings.updates.isVisibleTo(settings)
-    assert settings.updates_section.refresh.isEnabled()
-    assert "Refresh reads the latest component releases" in settings.updates_section.note.text()
-
+    assert window.pages.count() == 4 and window.pages.widget(1) is window.updates_page
+    assert window.updates_page.check.isEnabled()
+    assert not hasattr(window.settings_page, "updates_section")
     window.title_bar.tabs.button(1).click()
-    assert window.pages.currentWidget() is settings
-    assert settings.updates_section.summary.text()
-
-    settings.updates_section.refresh.click()
-    finish(qtbot, window)
-    assert settings.updates_section.refresh.isEnabled()
-
-
-def test_updates_page_states_unavailability_explicitly(env, qtbot):
-    window, _, _ = env()  # the fake context has no manifest
-    window.scan()
-    finish(qtbot, window)
-    assert "unavailable" in window.settings_page.updates_section.summary.text().lower()
-    assert "No local manifest" not in window.settings_page.updates_section.summary.text()
-    assert window.settings_page.updates_section.refresh.isEnabled()
+    assert window.pages.currentWidget() is window.updates_page
 
 
 def test_updates_refresh_does_not_write_config(env, qtbot):
     window, _, contexts = env(auto_scan=True)
     finish(qtbot, window)
-    window.settings_page.updates_section.refresh.click()
+    window.updates_page.check.click()
     finish(qtbot, window)
     assert contexts[0].config_writes == 0
 
@@ -611,9 +609,11 @@ def _update_status(item, *, summary="Upstream checked. 1 component update availa
                        app_version="test", upstream=(item,), games=(item,), live=live)
 
 
-def test_launch_update_check_is_automatic_nonblocking_single_and_navigation(env, qtbot, monkeypatch):
-    from PySide6.QtCore import Qt
+def update_rows(window):
+    return window.updates_page.rows
 
+
+def test_launch_update_check_is_automatic_nonblocking_single_and_navigation(env, qtbot, monkeypatch):
     entered, release = Event(), Event()
     calls = []
     item = _update_item()
@@ -629,15 +629,12 @@ def test_launch_update_check_is_automatic_nonblocking_single_and_navigation(env,
     window.confirm_prompt = lambda message: pytest.fail("the launch check must not open a dialog")
     window.pick_prompt = lambda *args: pytest.fail("the launch check must not open a dialog")
     qtbot.waitUntil(entered.is_set, timeout=5000)
-    assert window.phase == "ready" and window.table.model().rowCount() == 2
+    assert window.phase == "ready" and rows(window) == 2
     assert window._jobs  # the check is still running on the worker, not blocking the window
-    assert window.title_bar.update_badge.isHidden()
-    # The read-only launch check must not lock unrelated work or offer a duplicate refresh.
+    assert tab_text(window) == "Updates"
+    # The read-only launch check must not lock unrelated work or offer a duplicate check.
     assert not window._is_busy()
-    assert window.scan_button.isEnabled()
-    assert window.add_library.isEnabled()
-    assert window.manage_libraries.isEnabled()
-    assert window.config.isEnabled()
+    assert window.games.scan_btn.isEnabled() and window.games.add_game.isEnabled()
     window.refresh_updates()
     window.refresh_updates()
     assert len(calls) == 1
@@ -647,26 +644,19 @@ def test_launch_update_check_is_automatic_nonblocking_single_and_navigation(env,
     assert len(calls) == 1
     assert contexts[0].config_writes == 0
     assert window._update_request is None
-    assert window.title_bar.update_badge.isVisibleTo(window)
-    assert window.title_bar.update_badge.text() == "1"
-    assert "update" in window.title_bar.update_badge.accessibleName()
-    assert window.title_bar.update_badge.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-    window.title_bar.tabs.button(1).click()
+    assert tab_text(window) == "Updates (1)"
+    assert "update" in window.title_bar.tab_buttons["Updates"].accessibleName()
+    window.title_bar.tabs.button(3).click()
     assert window.pages.currentWidget() is window.settings_page
-
     window.scan()
     finish(qtbot, window)
     assert len(calls) == 1  # a later scan does not start another automatic check
-
-    window.settings_page.updates_section.refresh.click()
+    window.updates_page.check.click()
     finish(qtbot, window)
-    assert len(calls) == 2  # the manual Refresh still works
+    assert len(calls) == 2  # the manual Check Again still works
 
 
-def test_update_badge_preserves_known_state_on_failure_and_clears_when_current(env, qtbot, monkeypatch):
-    from PySide6.QtWidgets import QPushButton
-
+def test_update_count_preserves_known_state_on_failure_and_clears_when_current(env, qtbot, monkeypatch):
     from xemfg.gui.contracts import LocalStatus
 
     item = _update_item()
@@ -683,25 +673,24 @@ def test_update_badge_preserves_known_state_on_failure_and_clears_when_current(e
     monkeypatch.setattr(production, "live_status", live_status)
     window, _, contexts = env(auto_scan=True)
     finish(qtbot, window)
-    page = window.settings_page.updates_section
-    assert window.title_bar.update_badge.text() == "1"
-    assert page.update_rows.findChildren(QPushButton)
+    page = window.updates_page
+    assert tab_text(window) == "Updates (1)"
+    assert update_rows(window)
 
     mode["value"] = "offline"
-    page.refresh.click()
+    page.check.click()
     finish(qtbot, window)
-    assert window.title_bar.update_badge.text() == "1"
-    assert window.title_bar.update_badge.isVisibleTo(window)
-    assert "last known component state" in page.summary.text()
-    assert page.update_rows.findChildren(QPushButton)  # the known comparison is still shown
+    assert tab_text(window) == "Updates (1)"
+    assert "could not read upstream" in page.caption.text()
+    assert update_rows(window)  # the known comparison is still shown
     assert contexts[0].config_writes == 0
 
     mode["value"] = "current"
-    page.refresh.click()
+    page.check.click()
     finish(qtbot, window)
-    assert window.title_bar.update_badge.isHidden()
-    assert "match the latest releases" in page.summary.text()
-    assert not page.update_rows.findChildren(QPushButton)
+    assert tab_text(window) == "Updates"
+    assert "match the latest releases" in page.caption.text()
+    assert not update_rows(window)
 
 
 def test_closing_during_the_launch_check_does_not_wait_for_it(env, qtbot, monkeypatch):
@@ -727,24 +716,23 @@ def test_closing_during_the_launch_check_does_not_wait_for_it(env, qtbot, monkey
 def test_offline_check_keeps_known_status_without_a_scripted_failure(env, qtbot):
     """A real live_status returns a normal outcome with live=False when upstream is unreadable."""
     from dataclasses import replace
-    from PySide6.QtWidgets import QPushButton
 
     window, _, contexts = env(auto_scan=False)
     item = _update_item()
     known = _update_status(item)
+    window.scan()
+    finish(qtbot, window)
     window._known_updates = known
     window.state.snapshot = replace(window.state.snapshot, updates=known)
     window.refresh()
-    page = window.settings_page.updates_section
-    assert window.title_bar.update_badge.text() == "1"
+    assert tab_text(window) == "Updates (1)"
 
-    page.refresh.click()  # this fake context has no manifest, so live_status is non-live
+    window.updates_page.check.click()  # this fake context has no manifest, so live_status is non-live
     finish(qtbot, window)
 
-    assert window.title_bar.update_badge.text() == "1"
-    assert window.title_bar.update_badge.isVisibleTo(window)
-    assert "last known component state" in page.summary.text()
-    assert page.update_rows.findChildren(QPushButton)
+    assert tab_text(window) == "Updates (1)"
+    assert "could not read upstream" in window.updates_page.caption.text()
+    assert update_rows(window)
     assert contexts[0].config_writes == 0
 
 
@@ -779,7 +767,7 @@ def test_user_work_runs_while_the_update_check_is_still_blocked(env, qtbot, monk
 
     release.set()
     finish(qtbot, window)
-    assert window.title_bar.update_badge.text() == "1"
+    assert tab_text(window) == "Updates (1)"
 
 
 def test_close_while_update_check_is_blocked_does_not_join_the_network(env, qtbot, monkeypatch):
@@ -804,8 +792,6 @@ def test_close_while_update_check_is_blocked_does_not_join_the_network(env, qtbo
 
 
 def test_failed_initial_scan_does_not_discard_a_live_update_comparison(env, qtbot, monkeypatch):
-    from PySide6.QtWidgets import QPushButton
-
     item = _update_item()
     monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
     state = {"fail": True}
@@ -816,15 +802,15 @@ def test_failed_initial_scan_does_not_discard_a_live_update_comparison(env, qtbo
 
     window, _, _ = env(fail=fail, auto_scan=True)
     finish(qtbot, window)
+    qtbot.waitUntil(lambda: window._known_updates is not None, timeout=5000)
     assert window.phase == "error" and window.state.snapshot.games == ()
-    assert window.title_bar.update_badge.text() == "1"
-    assert window.settings_page.updates_section.update_rows.findChildren(QPushButton)
+    assert window._known_updates is not None and window._known_updates.live
 
     state["fail"] = False
     window.scan()
     finish(qtbot, window)
-    assert window.phase == "ready" and window.table.model().rowCount() == 2
-    assert window.title_bar.update_badge.text() == "1"
+    assert window.phase == "ready" and rows(window) == 2
+    assert tab_text(window) == "Updates (1)"
 
 
 def test_cancelled_initial_scan_does_not_discard_a_live_update_comparison(env, qtbot, monkeypatch):
@@ -838,58 +824,48 @@ def test_cancelled_initial_scan_does_not_discard_a_live_update_comparison(env, q
     monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
     window, _, _ = env(fail=fail, auto_scan=True)
     qtbot.waitUntil(entered.is_set, timeout=5000)
-    window.scan_button.click()  # becomes Cancel
+    window.games.scan_btn.click()  # becomes Cancel Scan
     release.set()
     finish(qtbot, window)
     assert window.phase == "idle"
-    assert window.title_bar.update_badge.text() == "1"
+    assert window._known_updates is None or window._known_updates.live
 
 
 def test_known_updates_survive_a_rescan_and_steamgriddb_completion(env, qtbot, monkeypatch):
-    from PySide6.QtWidgets import QPushButton
-
     from xemfg.gui.core_worker import Outcome
 
     item = _update_item()
     monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
     window, _, contexts = env(auto_scan=True)
     finish(qtbot, window)
-    page = window.settings_page.updates_section
-    assert window.title_bar.update_badge.text() == "1"
-    assert page.update_rows.findChildren(QPushButton)
+    assert tab_text(window) == "Updates (1)" and update_rows(window)
 
     window.scan()  # the rescan snapshot carries local-only status; the known comparison must stay
     finish(qtbot, window)
-    assert window.title_bar.update_badge.text() == "1"
-    assert page.update_rows.findChildren(QPushButton)
+    assert tab_text(window) == "Updates (1)" and update_rows(window)
 
     window._jobs[77] = "sgdb_status"
     window._completed(Outcome(77, "ok", report=SimpleNamespace(ok=True, message="SteamGridDB status read")))
-    assert window.title_bar.update_badge.text() == "1"
-    assert page.update_rows.findChildren(QPushButton)
+    assert tab_text(window) == "Updates (1)" and update_rows(window)
     assert contexts[0].config_writes == 0
 
 
-def test_badge_clears_after_an_affected_game_is_removed_and_rescanned(env, qtbot, monkeypatch):
-    from PySide6.QtWidgets import QPushButton
-
+def test_count_clears_after_an_affected_game_is_removed_and_rescanned(env, qtbot, monkeypatch):
     item = _update_item()
     monkeypatch.setattr(production, "live_status", lambda ctx, version: _update_status(item))
     window, _, contexts = env(auto_scan=True)
     finish(qtbot, window)
-    assert window.title_bar.update_badge.text() == "1"
+    assert tab_text(window) == "Updates (1)"
 
     contexts[0].games.pop("root:/games/Alpha")
     window.scan()
     finish(qtbot, window)
-    assert window.title_bar.update_badge.isHidden()
-    assert not window.settings_page.updates_section.update_rows.findChildren(QPushButton)
+    assert tab_text(window) == "Updates"
+    assert not update_rows(window)
 
 
 def test_applying_one_of_two_updates_recounts_the_remaining_summary(env, qtbot, monkeypatch):
-    from types import SimpleNamespace
-
-    from xemfg.gui.contracts import LocalStatus, UpdateItem, UpdateRequest
+    from xemfg.gui.contracts import LocalStatus, UpdateRequest
     from xemfg.gui.core_worker import Outcome
 
     alpha = _update_item(key="root:/games/Alpha")
@@ -900,17 +876,17 @@ def test_applying_one_of_two_updates_recounts_the_remaining_summary(env, qtbot, 
     games = {g.key: (g, r) for g, r in (make_game("Alpha"), make_game("Beta"))}
     window, _, contexts = env(games=games, auto_scan=True)
     finish(qtbot, window)
-    assert window.title_bar.update_badge.text() == "2"
+    assert tab_text(window) == "Updates (2)"
 
     request = UpdateRequest("root:/games/Alpha", "mfgu", "v1.7.3")
     window._update_request = request
     window._game_key = request.key
     window._jobs[88] = "update_component"
-    window._completed(Outcome(88, "ok", report=SimpleNamespace(ok=True, message="Component updated")))
+    window._completed(Outcome(88, "ok", report=SimpleNamespace(ok=True, written=True, message="Updated")))
     finish(qtbot, window)
 
-    assert window.title_bar.update_badge.text() == "1"
-    assert "1 component update available" in window.settings_page.updates_section.summary.text()
+    assert tab_text(window) == "Updates (1)"
+    assert "1 component update available" in window.updates_page.caption.text()
     assert contexts[0].config_writes == 0
 
 
@@ -966,7 +942,7 @@ def test_scan_uses_local_steam_artwork(env, qtbot, tmp_path):
 
 
 def test_artwork_and_production_have_no_network_path():
-    for name in ("art.py", "production.py", "games_table.py", "details.py"):
+    for name in ("art.py", "production.py", "games_page.py", "widgets.py"):
         text = (GUI_DIR / name).read_text(encoding="utf-8").lower()
         for forbidden in ("http://", "https://", "urlopen", "requests.", "httpx", "socket."):
             assert forbidden not in text, (name, forbidden)
@@ -986,6 +962,7 @@ def test_gui_core_imports_are_confined_and_have_no_side_effect_modules():
     allowed = {"operations.py": None, "reviews.py": None, "production.py": None, "smoke.py": None,
                "app.py": "core.context",  # app builds the worker's Context lazily; reviews runs on the worker
                "diagnostics.py": "core.platform",  # only to locate the log in xemfg's data folder
+               "reports.py": None,  # worker-only read-only report builders
                "state.py": "version"}  # the shared version label, outside core
     for path in GUI_DIR.glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))

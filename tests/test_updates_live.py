@@ -141,7 +141,7 @@ def test_explicit_update_preserves_per_game_configuration(world, tmp_path):
 
     result = execute_update(ctx, ui, lambda: None, UpdateRequest(key, "mfgu", "v1.7.3"))
 
-    assert result.ok and result.written and "v1.7.3" in result.message
+    assert result.ok and result.written and result.message == "Updated"
     after = json.loads((root / ".xemfg/state.json").read_text())
     assert after["options"] == options_before
     assert after["components"]["mfgu"]["version"] == "v1.7.3"
@@ -217,31 +217,28 @@ def test_openfg_conflicted_game_is_not_outdated_or_eligible_for_batch_update(wor
     assert world.paths.registry_file.read_bytes() == registry_before
 
 
-def test_updates_section_offers_only_explicit_component_updates(qtbot):
-    import pytest
+def test_updates_page_offers_only_explicit_per_game_updates(qtbot):
+    from xemfg.gui.contracts import (Compatibility, GameEntry, LocalStatus, OptiScalerStatus, UpdateItem)
+    from xemfg.gui.updates_page import UpdatesPage
 
-    pytest.importorskip("pytestqt")
-    from PySide6.QtWidgets import QPushButton
-    from xemfg.gui.contracts import LocalStatus, UpdateItem
-    from xemfg.gui.updates_page import UpdatesSection
-
-    section = UpdatesSection()
-    qtbot.addWidget(section)
+    page = UpdatesPage()
+    qtbot.addWidget(page)
     item = UpdateItem("mfgu", "MFG Unlocker (XeMFG component)", "v1.7.2", "v1.7.3", "update",
                       version="v1.7.3", game_key="faugus:g", game_title="Game")
-    status = LocalStatus(True, "Upstream checked. 1 component update available.",
-                         ("XeMFG Helper (application): 0.4.0-beta.3",), app_version="0.4.0-beta.3",
+    status = LocalStatus(True, "Upstream checked. 1 component update available.", (), app_version="x",
                          upstream=(item,), games=(item,), live=True)
-    section.show_status(status)
-    assert "Upstream checked" in section.summary.text()
-    assert "XeMFG Helper (application): 0.4.0-beta.3" in section.details_text()
-    buttons = [b for b in section.update_rows.findChildren(QPushButton) if b.text() == "&Update"]
-    assert len(buttons) == 1 and buttons[0].isEnabled()
+    game = GameEntry("faugus:g", "Game", (), "G.exe", "C:/g", Compatibility("native-fg", "s"),
+                     OptiScalerStatus(True, "Managed", update="available",
+                                      update_rows=(("MFG Unlocker", "v1.7.2", "v1.7.3"),)))
+    page.render([game], 1, status, writes_ok=True, write_reason="", busy=False, checking=False, error="", dpr=1.0)
+    assert page.summary.text() == "1 game has an update available"
+    assert not page.all_button.isVisibleTo(page)  # one update: that row's button is the primary
+    row, button = page.rows["faugus:g"]
+    assert button.text() == "Update…" and button.isEnabled()
     seen = []
-    section.update_requested.connect(seen.append)
-    buttons[0].click()
-    assert len(seen) == 1 and seen[0].key == "faugus:g"
-    assert seen[0].component == "mfgu" and seen[0].version == "v1.7.3"
+    page.update_requested.connect(seen.append)
+    button.click()
+    assert seen == ["faugus:g"]
 
 
 def test_update_badge_counts_only_live_unique_eligible_updates():

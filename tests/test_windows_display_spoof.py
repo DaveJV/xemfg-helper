@@ -84,7 +84,6 @@ def test_adopted_spoof_preserved_apply_restore(nat,tmp_path,original):
 
 def test_amd_gui_settings_and_custom_target(qtbot,monkeypatch):
     from xemfg.gui.settings_page import SettingsPage
-    from xemfg.gui.details import ConfigPanel
     from xemfg.gui.contracts import SettingsSnapshot, RenderGpu
     from xemfg.gui.fixtures import FixtureBackend
     page=SettingsPage();qtbot.addWidget(page)
@@ -157,16 +156,22 @@ def test_fresh_install_preserves_explicit_mfg_values(nat,tmp_path,monkeypatch):
     assert live.get("XeFG","RoundingDMFG")=="2"
 
 def test_nvidia_spoof_label_and_amd_only_visibility(qtbot):
-    from xemfg.gui.details import ConfigPanel
-    from xemfg.gui.contracts import RenderGpu
-    panel=ConfigPanel();qtbot.addWidget(panel)
-    panel.show_game(None,None,RenderGpu("RX 7600","AMD",True),False,False)
-    assert panel.gpu_spoof.text()=="Enable NVIDIA GPU spoofing for this game"
-    assert panel.gpu_spoof.accessibleName()=="NVIDIA per-game GPU spoofing"
-    assert panel.gpu_spoof.toolTip()=="Report an NVIDIA GPU to the game; available on AMD GPUs"
-    assert not panel.gpu_spoof.isHidden()
-    panel.show_game(None,None,RenderGpu("RTX 4090","NVIDIA",False),False,False)
-    assert panel.gpu_spoof.isHidden()
+    from xemfg.gui import lifecycle
+    from xemfg.gui.contracts import (Compatibility, ConfigSelection, GameEntry, OptiScalerStatus, Readiness, RenderGpu)
+    from xemfg.gui.games_page import GamesModel, GamesPage
+    page=GamesPage();qtbot.addWidget(page);page.resize(1280,800);page.show()
+    game=GameEntry("k","T",("DirectX 12",),"T.exe","C:/g",Compatibility("native-fg","s"),OptiScalerStatus(True,"Managed"),
+                   current=ConfigSelection("dmfg:171","FSRFG",None,"false"),readiness=Readiness("review","ok"))
+    def render(gpu):
+        view=lifecycle.view_of(game,gpu,lifecycle.Ctx())
+        page.render(GamesModel(games=[game],views={"k":view},counts={},selected=game,view=view,
+                               draft=game.current,gpu=gpu,total=1,phase="ready"))
+    render(RenderGpu("RX 7600","AMD",True))
+    page.adv_toggle.setChecked(True)
+    assert page.chk_spoof.text().startswith("Report a different GPU")
+    assert not page.chk_spoof.isHidden()
+    render(RenderGpu("RTX 4090","NVIDIA",False))
+    assert page.chk_spoof.isHidden()
 
 def test_auto_target_writes_only_xefg_target(nat,tmp_path,monkeypatch):
     world,m,fetcher,dep,ev=nat

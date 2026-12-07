@@ -18,9 +18,8 @@ from .contracts import (GameEntry, SgdbArtChoice, SgdbArtRequest, SgdbArtwork, S
                         SgdbStatus, SettingsSnapshot)
 from .steamgriddb import KEY_PAGE, TERMS_PAGE
 from .theme import C, plain_tooltip
-from .updates_page import UpdatesSection
 
-CONTENT_WIDTH = 1440  # cards stop growing here and the page centres them
+CONTENT_WIDTH = 820  # one centred column (approved v2)
 TWO_COLUMNS = 1060  # page width from which the cards sit side by side
 FIELD_WIDTH = 460
 LABEL_WIDTH = 124
@@ -78,16 +77,14 @@ class SettingsPage(QWidget):
 
         heading = QLabel("Settings")
         heading.setObjectName("pageTitle")
-        intro = self._muted("Saving settings never changes game files.")
         titles = QVBoxLayout()
         titles.setSpacing(2)
         titles.addWidget(heading)
-        titles.addWidget(intro)
         col.addLayout(titles)
 
         self.defaults = self._panel()
         dcol = self.defaults.layout()
-        dcol.addLayout(self._card_title("Defaults for new setups"))
+        dcol.addLayout(self._card_title("Defaults for new setups", "Used only for games you set up from now on. Saving never changes game files."))
         form = self._form()
         self.dmfg = QSpinBox()
         self.dmfg.setRange(1, 1000)
@@ -147,11 +144,11 @@ class SettingsPage(QWidget):
         for widget in (self.proxy, self.fsr4):
             widget.setMaximumWidth(FIELD_WIDTH)
         self.gpu.setMaximumWidth(FIELD_WIDTH)
-        self.save = QPushButton("&Save defaults")
+        self.save = QPushButton("Save Defaults")
         self.save.setObjectName("primary")
-        for label, widget in (("Dynamic MFG &target", self._inline_row(self.dmfg_mode, self.dmfg)),
-                              ("Auto display", self.target_display), ("VRR state", self.target_vrr), ("&Loader file name", self.proxy),
-                              ("Render &GPU", self.gpu), ("FSR&4 upscaler", self.fsr4)):
+        for label, widget in (("Dynamic MFG target", self._inline_row(self.dmfg_mode, self.dmfg)),
+                              ("Auto display", self.target_display), ("VRR state", self.target_vrr), ("Loader file name", self.proxy),
+                              ("Render GPU", self.gpu), ("FSR&4 upscaler", self.fsr4)):
             form.addRow(self._caption(label, widget), widget)
         dcol.addLayout(form)
         dcol.addWidget(self.target_info)
@@ -164,7 +161,8 @@ class SettingsPage(QWidget):
         self.libraries = self._panel()
         lcol = self.libraries.layout()
         lcol.addLayout(self._card_title("Library folders",
-                                        "Scanned at every start. Removing a folder here deletes no files."))
+                                        "Steam and Faugus Launcher are always checked. Removing a folder only stops "
+                                        "scanning it. Game files and install records stay."))
         self.roots = QListWidget()
         self.roots.setAccessibleName("Saved library folders")
         self.roots.setTextElideMode(Qt.TextElideMode.ElideMiddle)
@@ -174,20 +172,19 @@ class SettingsPage(QWidget):
         lcol.addWidget(self.roots_empty)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
-        self.add_root = QPushButton("Add &folder…")
+        self.add_root = QPushButton("Add Folder…")
         self.add_root.setToolTip("Add a game folder or a folder containing several games")
-        self.remove_root = QPushButton("&Remove selected")
+        self.remove_root = QPushButton("Remove Folder…")
         buttons.addWidget(self.add_root)
         buttons.addWidget(self.remove_root)
         buttons.addStretch(1)
         lcol.addLayout(buttons)
 
         self._sgdb_panel()
-        self._updates_panel()
 
         self.locations = self._panel()
         loc = self.locations.layout()
-        loc.addLayout(self._card_title("File locations"))
+        loc.addLayout(self._card_title("About and file locations"))
         loc_form = self._form()
         loc_form.setVerticalSpacing(4)
         self.config_path = self._value("Configuration file")
@@ -210,7 +207,7 @@ class SettingsPage(QWidget):
         self._grid = grid
         col.addLayout(grid)
         col.addStretch(1)
-        self._arrange(2)
+        self._arrange(1)
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
 
@@ -235,12 +232,10 @@ class SettingsPage(QWidget):
         self._tab_order_sgdb()
         focus.guard_actions(self.save, self.add_root, self.remove_root,
                             self.sgdb_retry, self.sgdb_clear, self.sgdb_search_button,
-                            self.sgdb_match, self.sgdb_find, self.sgdb_use, self.sgdb_fetch,
-                            self.updates_section.refresh)
+                            self.sgdb_match, self.sgdb_find, self.sgdb_use, self.sgdb_fetch)
         focus.item_views(self.roots, self.sgdb_results, self.sgdb_artwork)
         focus.page_focus(self)
-        QWidget.setTabOrder(self.sgdb_use, self.updates_section.refresh)
-        QWidget.setTabOrder(self.updates_section.refresh, self.config_path)
+        QWidget.setTabOrder(self.sgdb_use, self.config_path)
         QWidget.setTabOrder(self.config_path, self.data_path)
         QWidget.setTabOrder(self.data_path, self.cache_path)
         self.show_settings(None)
@@ -249,39 +244,30 @@ class SettingsPage(QWidget):
     # ---------------------------------------------------------------- layout
 
     def _arrange(self, columns: int) -> None:
-        """Two balanced columns on wide windows, one column otherwise."""
+        """One column: folders, defaults, artwork, file locations (approved v2)."""
         if columns == self._columns:
             return
         self._columns = columns
-        for card in (self.defaults, self.libraries, self.sgdb, self.updates, self.locations):
+        for card in (self.libraries, self.defaults, self.sgdb, self.locations):
             self._left.removeWidget(card)
-            self._right.removeWidget(card)
-        if columns == 2:
-            placement = ((self._left, (self.defaults, self.libraries)),
-                         (self._right, (self.sgdb, self.updates, self.locations)))
-        else:
-            placement = ((self._left,
-                          (self.defaults, self.libraries, self.sgdb, self.updates, self.locations)),)
-        for column, cards in placement:
-            for card in cards:
-                column.addWidget(card)
+            self._left.addWidget(card)
         self._grid.setStretch(0, 1)
-        self._grid.setStretch(1, 1 if columns == 2 else 0)
-        self._grid.setSpacing(16 if columns == 2 else 0)
+        self._grid.setStretch(1, 0)
+        self._grid.setSpacing(0)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._arrange(2 if self.width() >= TWO_COLUMNS else 1)
+        self._arrange(1)
 
     # ---------------------------------------------------------------- construction helpers
 
     @staticmethod
     def _panel() -> QFrame:
         panel = QFrame()
-        panel.setObjectName("panel")
+        panel.setObjectName("card")
         panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)  # as tall as its content
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
         return panel
 
@@ -363,18 +349,18 @@ class SettingsPage(QWidget):
         self.sgdb_key.setToolTip("Sent only to www.steamgriddb.com")
         self.sgdb_show = QToolButton()
         self.sgdb_show.setObjectName("inline")
-        self.sgdb_show.setText("&Show")
+        self.sgdb_show.setText("Show Key")
         self.sgdb_show.setCheckable(True)
         self.sgdb_show.setAccessibleName("Show the SteamGridDB API key")
         self.sgdb_show.setEnabled(False)
-        key_form.addRow(self._caption("API &key", self.sgdb_key), self._inline_row(self.sgdb_key, self.sgdb_show))
+        key_form.addRow(self._caption("API key", self.sgdb_key), self._inline_row(self.sgdb_key, self.sgdb_show))
         col.addLayout(key_form)
 
         key_buttons = QHBoxLayout()
         key_buttons.setSpacing(8)
-        self.sgdb_retry = QPushButton("&Retry check")
+        self.sgdb_retry = QPushButton("Retry Check")
         self.sgdb_retry.setToolTip("Checks the key with one request to SteamGridDB")
-        self.sgdb_clear = QPushButton("&Clear key")
+        self.sgdb_clear = QPushButton("Clear Key")
         self.sgdb_clear.setToolTip("Removes the saved key. Downloaded images are kept.")
         key_buttons.addWidget(self.sgdb_retry)
         key_buttons.addWidget(self.sgdb_clear)
@@ -394,7 +380,7 @@ class SettingsPage(QWidget):
         outline.setColor(QPalette.ColorRole.Window, QColor(C["text"]))
         outline.setColor(QPalette.ColorRole.Base, QColor(C["raised_hover"]))
         self.sgdb_opt_in.setPalette(outline)
-        self.sgdb_fetch = QPushButton("Fetch &missing artwork")
+        self.sgdb_fetch = QPushButton("Fetch Missing Artwork")
         self.sgdb_fetch.setToolTip("Downloads artwork for games that have no local Steam art")
         fetch_row = QHBoxLayout()
         fetch_row.setSpacing(8)
@@ -427,15 +413,15 @@ class SettingsPage(QWidget):
         self.sgdb_search = QLineEdit()
         self.sgdb_search.setPlaceholderText("Name to search for")
         self.sgdb_search.setAccessibleName("SteamGridDB search text")
-        self.sgdb_search_button = QPushButton("S&earch")
-        match_form.addRow(self._caption("G&ame", self.sgdb_games), self.sgdb_games)
-        match_form.addRow(self._caption("Search &name", self.sgdb_search),
+        self.sgdb_search_button = QPushButton("Search")
+        match_form.addRow(self._caption("Game", self.sgdb_games), self.sgdb_games)
+        match_form.addRow(self._caption("Search name", self.sgdb_search),
                           self._inline_row(self.sgdb_search, self.sgdb_search_button))
         manual.addLayout(match_form)
         self.sgdb_results = QListWidget()
         self.sgdb_results.setAccessibleName("SteamGridDB game results")
         manual.addWidget(self.sgdb_results)
-        self.sgdb_match = QPushButton("Use selected matc&h")
+        self.sgdb_match = QPushButton("Use Selected Match")
         self.sgdb_match.setToolTip("Remembers which SteamGridDB entry belongs to this game")
         match_row = QHBoxLayout()
         match_row.addStretch(1)
@@ -447,15 +433,15 @@ class SettingsPage(QWidget):
         self.sgdb_kind.addItem("Portrait (600×900)", "portrait")
         self.sgdb_kind.addItem("Header (460×215)", "header")
         self.sgdb_kind.setAccessibleName("Artwork kind")
-        self.sgdb_find = QPushButton("F&ind artwork")
+        self.sgdb_find = QPushButton("Find Artwork")
         self.sgdb_find.setToolTip("Lists images for the matched game")
-        art_form.addRow(self._caption("Artwork t&ype", self.sgdb_kind),
+        art_form.addRow(self._caption("Artwork type", self.sgdb_kind),
                         self._inline_row(self.sgdb_kind, self.sgdb_find))
         manual.addLayout(art_form)
         self.sgdb_artwork = QListWidget()
         self.sgdb_artwork.setAccessibleName("SteamGridDB artwork results")
         manual.addWidget(self.sgdb_artwork)
-        self.sgdb_use = QPushButton("&Use selected artwork")
+        self.sgdb_use = QPushButton("Use Selected Artwork")
         self.sgdb_use.setToolTip("Downloads this image and uses it instead of the local one")
         art_row = QHBoxLayout()
         art_row.addStretch(1)
@@ -487,21 +473,6 @@ class SettingsPage(QWidget):
         self.sgdb_results.itemSelectionChanged.connect(self._refresh_buttons)
         self.sgdb_artwork.itemSelectionChanged.connect(self._refresh_buttons)
         return self.sgdb
-
-    def _updates_panel(self) -> QFrame:
-        self.updates = self._panel()
-        col = self.updates.layout()
-        col.addLayout(self._card_title(
-            "Updates", "Checks component releases upstream. Nothing changes until you confirm an update."))
-        self.updates_section = UpdatesSection()
-        col.addWidget(self.updates_section)
-        return self.updates
-
-    def show_updates(self, status, *, demo: bool = False, busy: bool = False) -> None:
-        self.updates_section.show_status(status, demo=demo, busy=busy)
-
-    def show_updates_error(self, message: str) -> None:
-        self.updates_section.show_refresh_error(message)
 
     def _tab_order_sgdb(self) -> None:
         order = (self.sgdb_key, self.sgdb_show, self.sgdb_retry, self.sgdb_clear,
@@ -777,7 +748,7 @@ class SettingsPage(QWidget):
             self.sgdb_show.setChecked(False)
             self.sgdb_show.blockSignals(False)
         self.sgdb_key.setEchoMode(QLineEdit.EchoMode.Normal if reveal else QLineEdit.EchoMode.Password)
-        self.sgdb_show.setText("&Hide" if reveal else "&Show")
+        self.sgdb_show.setText("Hide Key" if reveal else "Show Key")
         self.sgdb_show.setAccessibleName(
             "Hide the SteamGridDB API key" if reveal else "Show the SteamGridDB API key")
 

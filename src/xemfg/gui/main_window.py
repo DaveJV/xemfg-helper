@@ -1,6 +1,8 @@
-"""Main window over the single serial GUI worker, with explicit plan confirmation.
+"""Main window over the single serial GUI worker, with explicit plan confirmation (approved v2 shell).
 
-Demo data stays synthetic; real game actions use the corrected core backend.
+Demo data stays synthetic and read-only; real game actions use the corrected core backend. Every
+state the pages show comes from one `lifecycle.View` per game; every write is a worker job that
+shows its exact plan first.
 """
 from __future__ import annotations
 
@@ -9,33 +11,42 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QBoxLayout, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-                               QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QSizePolicy,
                                QStackedWidget, QStatusBar, QVBoxLayout, QWidget)
 
 from ..core.review import decision_review
-from . import frame
+from . import frame, lifecycle
 from .assessment import failure_message
-from .contracts import (GameChange, ExecutableChoice, GuiBackend, LocalStatus, RenderGpu, SettingsChange,
-                        Snapshot)
-from .details import ConfigPanel, GameDetails
+from .contracts import (ExecutableChoice, GameChange, GuiBackend, LocalStatus, RenderGpu, ReportRequest,
+                        SettingsChange, Snapshot, UpdateGame)
 from .diagnostics import log, log_path
 from .evidence_dialog import EvidenceDialog
-from .games_table import GamesTable
+from .games_page import GamesModel, GamesPage
+from .maintenance_page import MaintenancePage
+from .report_dialog import ReportDialog
 from .review_dialog import ChoiceDialog, ReviewDialog, failure_dialog
 from .settings_page import SettingsPage
-from .state import (GamesState, eligible_update_count, fsr4_visible, project_version,
-                    reconcile_updates, without_applied_update)
-from .theme import C, plain_tooltip
+from .state import (GamesState, offers_updates, project_version, reconcile_updates, without_applied_update,
+                    without_game_updates)
+from .theme import plain_tooltip
 from .title_bar import PAGES, TitleBar, app_icon
+from .updates_page import UpdatesPage
 
 DEFAULT_SIZE = (1534, 960)
-MIN_SIZE = (960, 620)
-NARROW_WIDTH = 1120  # below this the details and configuration panes stack instead of clipping side by side
-LOWER_HEIGHT = 320  # preferred height of the selected-game pane; the table takes the rest
-NO_WRITES = "Game writes are locked here. Choices are for reference only."
+MIN_SIZE = (760, 520)
 DEMO_BANNER = "Demo data: these games are made up. Nothing on this computer is read or changed."
+DEMO_WRITES = "Demo data. Nothing here is real"
 EMPTY_SNAPSHOT = Snapshot((), RenderGpu("GPU not scanned", "unknown", False))
+GAME_OPERATIONS = ("apply_game", "restore_game", "adopt_game", "update_component", "preview_game", "repair_game",
+                   "update_game")
+REPORT_OPERATIONS = ("game_report", "doctor", "maintenance_report")
+WORKING = {L: t for L, t in ((lifecycle.SETUP, "Setting up XeMFG…"), (lifecycle.SAVE, "Saving changes…"),
+                             (lifecycle.REMOVE, "Removing XeMFG…"), (lifecycle.MANAGE, "Checking the setup…"),
+                             (lifecycle.UPDATE_A, "Preparing the update…"), (lifecycle.REPAIR_A, "Preparing the repair…"),
+                             (lifecycle.PREVIEW, "Preparing the preview…"))}
+JOB_OF = {lifecycle.SETUP: "apply_game", lifecycle.SAVE: "apply_game", lifecycle.REMOVE: "restore_game",
+          lifecycle.MANAGE: "adopt_game", lifecycle.REPAIR_A: "repair_game", lifecycle.UPDATE_A: "update_game",
+          lifecycle.PREVIEW: "preview_game"}
 
 
 class MainWindow(QMainWindow):
@@ -63,8 +74,20 @@ class MainWindow(QMainWindow):
         # game key -> (plain summary, exact backend text) of its last unfinished change; kept across
         # scans until that game's next attempt
         self._failures: dict[str, tuple[str, str]] = {}
+        # game key -> (tone, text, retry action id): the visible result of the last action on that game
+        self.banners: dict[str, tuple] = {}
+        self._pending_banner: tuple | None = None  # (key, tone, text, retry): shown once the rescan confirms
         self._pending_review = None  # typed summary of the confirmation being asked right now
-        self._splitter_moved = False
+        self._game_key = ""
+        self._last_action = ""
+        self._switching = False  # the running Save came from a Switch menu action, not from a draft the person made
+        self._queue: list[str] = []  # games still waiting for "Update All"
+        self.select_mode = False
+        self.picked: set[str] = set()
+        self._batch: list[str] = []  # games still waiting in a Set Up Selected run
+        self._batch_preview = False
+        self._batch_done: list[tuple[str, str]] = []  # (title, outcome) reported per game
+        self._scan_text = "Looking through your game libraries…"
         self._auto_scan_pending = bool(auto_scan) and not self.demo
         # One automatic upstream check per launch, after the initial scan. A failed check keeps the
         # last successful comparison so the badge and rows do not vanish on a transient network error.
@@ -75,14 +98,18 @@ class MainWindow(QMainWindow):
         self._scan_confirmed = self.demo
         self._updates_error = ""
         self._update_request = None
-        self.state = GamesState(backend.scan() if self.demo else EMPTY_SNAPSHOT)
+        self._first_focus_done = False
+        self.state = GamesState(self._demo_snapshot() if self.demo else EMPTY_SNAPSHOT)
+        self.state.resolver = self._view_of
         # Seams: tests (or another front end) replace these; the defaults open native dialogs.
         self.pick_directory = self._default_pick_directory
         self.pick_executable = self._default_pick_executable
         self.pick_executable_from = self._default_pick_executable_from
         self.confirm_prompt = self._default_confirm
+        self.confirm_review = self._default_confirm_review
         self.pick_prompt = self._default_pick
         self.show_evidence = self._default_show_evidence
+        self.show_report = self._default_show_report
         frameless = native_frame and frame.AVAILABLE
         if frameless:
             self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
@@ -103,12 +130,15 @@ class MainWindow(QMainWindow):
             self.banner.setObjectName("demoBanner")
             self.banner.setAccessibleName("Demo data notice")
             self.banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.banner.setStyleSheet(f"#demoBanner {{ background: {C['warn']}; color: #000; padding: 3px; }}")
+            self.banner.setStyleSheet("#demoBanner { background: #f5c166; color: #000; padding: 3px; }")
             col.addWidget(self.banner)
         self.pages = QStackedWidget()
-        self.pages.addWidget(self._games_page())
+        self.games = GamesPage()
+        self.updates_page = UpdatesPage()
+        self.maintenance_page = MaintenancePage()
         self.settings_page = SettingsPage()
-        self.pages.addWidget(self.settings_page)
+        for page in (self.games, self.updates_page, self.maintenance_page, self.settings_page):
+            self.pages.addWidget(page)
         col.addWidget(self.pages, 1)
         self.setCentralWidget(root)
         self._native = frame.NativeFrame(self, self._is_caption) if frameless else None
@@ -125,8 +155,7 @@ class MainWindow(QMainWindow):
         self.status_left.setAccessibleName("Status")
         self.status_left.setTextFormat(Qt.TextFormat.PlainText)
         self.status_left.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        marker = ("Synthetic preview data (demo mode)  ·  " if self.demo
-                  else "Preview and confirm every game change  ·  ")
+        marker = "Synthetic preview data (demo mode)  ·  " if self.demo else ""
         self.status_right = QLabel(f"{marker}XeMFG Helper {project_version()}")
         self.status_right.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         footer_row.addWidget(self.status_left, 1)
@@ -134,12 +163,35 @@ class MainWindow(QMainWindow):
         self.status.addWidget(footer, 1)
         self.setStatusBar(self.status)
 
-        self.title_bar.page_requested.connect(self.pages.setCurrentIndex)
+        g = self.games
+        g.game_selected.connect(self._select)
+        g.filter_changed.connect(self._set_filter)
+        g.query_changed.connect(self._search_changed)
+        g.hide_toggled.connect(self._hide_toggled)
+        g.action_requested.connect(self._dispatch)
+        g.edited.connect(self._config_changed)
+        g.scan_requested.connect(self.scan)
+        g.cancel_scan_requested.connect(self.cancel_scan)
+        g.add_folder_requested.connect(self.add_library_folder)
+        g.add_exe_requested.connect(self.add_game_executable)
+        g.banner_retry.connect(self._retry)
+        g.banner_dismissed.connect(self._dismiss_banner)
+        g.select_mode_toggled.connect(self._toggle_select)
+        g.item_toggled.connect(self._toggle_pick)
+        g.select_native_requested.connect(self._pick_native)
+        g.batch_requested.connect(self._start_batch)
+        self.updates_page.check_requested.connect(self.refresh_updates)
+        self.updates_page.update_requested.connect(self._update_from_page)
+        self.updates_page.update_all_requested.connect(self._update_all)
+        self.maintenance_page.doctor_requested.connect(lambda: self._report_job("doctor", None, "Running Doctor…"))
+        self.maintenance_page.prune_requested.connect(
+            lambda: self._report_job("maintenance_report", "prune", "Looking for stale records…"))
+        self.maintenance_page.cleanup_requested.connect(
+            lambda: self._report_job("maintenance_report", "gc", "Working out what a clean-up would free…"))
+        self.title_bar.page_requested.connect(self._show_page)
         self.title_bar.minimize_requested.connect(self.showMinimized)
         self.title_bar.maximize_toggled.connect(self._toggle_maximized)
         self.title_bar.close_requested.connect(self.close)
-        self.settings_page.updates_section.refresh_requested.connect(self.refresh_updates)
-        self.settings_page.updates_section.update_requested.connect(self._update_component)
         self.settings_page.save_requested.connect(self._save_settings)
         self.settings_page.add_root_requested.connect(self.add_library_folder)
         self.settings_page.remove_root_requested.connect(self._remove_root)
@@ -164,99 +216,11 @@ class MainWindow(QMainWindow):
             if auto_scan:
                 QTimer.singleShot(0, self._initial_scan)
 
+    def _demo_snapshot(self) -> Snapshot:
+        snapshot = self.backend.scan()
+        return replace(snapshot, writes_ok=False, write_reason=DEMO_WRITES)
+
     # ---------------------------------------------------------------- layout
-
-    def _games_page(self) -> QWidget:
-        page = QWidget()
-        col = QVBoxLayout(page)
-        col.setContentsMargins(16, 12, 16, 12)
-        col.setSpacing(12)
-
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search by name, folder, executable or status")
-        self.search.setClearButtonEnabled(True)
-        self.search.setAccessibleName("Search games")
-        self.search.setToolTip("Search games (Ctrl+F)")
-        self.scan_button = QPushButton("&Scan")
-        self.scan_button.setToolTip("Scan for games (F5)")
-        self.add_library = QPushButton("Add &library…")
-        self.add_library.setToolTip("Add a folder that contains several games (Ctrl+L)")
-        self.add_game = QPushButton("Add &game…")
-        self.add_game.setToolTip("Add one game by its folder or .exe (Ctrl+G)")
-        self.add_game.setObjectName("withMenu")
-        menu = QMenu(self.add_game)
-        self.add_game_folder_action = menu.addAction("Game &folder…")
-        self.add_game_exe_action = menu.addAction("Game &executable…")
-        self.add_game.setMenu(menu)
-        self.manage_libraries = QPushButton("&Manage folders…")
-        self.manage_libraries.setToolTip("Review or remove saved folders in Settings")
-        top.addWidget(self.search, 1)
-        for button in (self.add_library, self.add_game, self.manage_libraries, self.scan_button):
-            top.addWidget(button)
-        if self.demo:  # the synthetic backend has no folders to add
-            self.add_library.hide()
-            self.add_game.hide()
-            self.manage_libraries.hide()
-        col.addLayout(top)
-
-        self.table = GamesTable()
-        self.details = GameDetails()
-        self.config = ConfigPanel()
-        lower = QWidget()
-        self.lower_row = QBoxLayout(QBoxLayout.Direction.LeftToRight, lower)
-        self.lower_row.setContentsMargins(0, 0, 0, 0)
-        self.lower_row.setSpacing(12)
-        self.lower_row.addWidget(self.details, 1)
-        self.lower_row.addWidget(self.config, 1)
-        self.lower_scroll = QScrollArea()  # a small window or large text scrolls instead of clipping
-        self.lower_scroll.setWidgetResizable(True)
-        self.lower_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.lower_scroll.setObjectName("plain")
-        lower.setObjectName("scrollBody")
-        self.lower_scroll.setMinimumHeight(200)
-        self.lower_scroll.setWidget(lower)
-        self.empty = QLabel()
-        self.empty.setObjectName("muted")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
-        self.empty.setTextFormat(Qt.TextFormat.PlainText)
-        self.empty.setAccessibleName("Games list status")
-        self.table_stack = QStackedWidget()
-        self.table_stack.addWidget(self.table)
-        self.table_stack.addWidget(self.empty)
-        self.splitter = QSplitter(Qt.Orientation.Vertical)
-        self.splitter.addWidget(self.table_stack)
-        self.splitter.addWidget(self.lower_scroll)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setSizes([520, LOWER_HEIGHT])
-        self.splitter.setHandleWidth(8)
-        self.splitter.splitterMoved.connect(self._remember_splitter)
-        col.addWidget(self.splitter, 1)
-
-        self.search.textChanged.connect(self._search_changed)
-        self.scan_button.clicked.connect(self._scan_clicked)
-        self.add_library.clicked.connect(self.add_library_folder)
-        self.add_game_folder_action.triggered.connect(self.add_game_folder)
-        self.add_game_exe_action.triggered.connect(self.add_game_executable)
-        self.manage_libraries.clicked.connect(self.show_libraries)
-        self.details.evidence_requested.connect(self._evidence)
-        self.details.executable_requested.connect(self._choose_executable)
-        self.table.sort_requested.connect(self._sort)
-        self.table.game_selected.connect(self._select)
-        self.config.changed.connect(self._config_changed)
-        self.config.apply_requested.connect(self._apply)
-        self.config.restore_requested.connect(self._restore)
-        self.config.adopt_requested.connect(self._adopt)
-        QWidget.setTabOrder(self.search, self.add_library)
-        QWidget.setTabOrder(self.add_library, self.add_game)
-        QWidget.setTabOrder(self.add_game, self.manage_libraries)
-        QWidget.setTabOrder(self.manage_libraries, self.scan_button)
-        QWidget.setTabOrder(self.scan_button, self.table)
-        return page
 
     def _shortcuts(self) -> None:
         def add(keys: QKeySequence, slot, parent: QWidget = self,
@@ -268,15 +232,16 @@ class MainWindow(QMainWindow):
         add(QKeySequence(QKeySequence.StandardKey.Find), self._focus_search)
         add(QKeySequence(Qt.Key.Key_F5), self._scan_shortcut)
         add(QKeySequence("Ctrl+L"), self.add_library_folder)
-        add(QKeySequence("Ctrl+G"), self.add_game_folder)
+        add(QKeySequence("Ctrl+G"), self.add_library_folder)
         for i in range(len(PAGES)):
             add(QKeySequence(f"Ctrl+{i + 1}"), lambda i=i: self._show_page(i))
-        add(QKeySequence(Qt.Key.Key_Escape), self.search.clear, self.search, Qt.ShortcutContext.WidgetShortcut)
+        add(QKeySequence(Qt.Key.Key_Escape), self.games.search.clear, self.games.search,
+            Qt.ShortcutContext.WidgetShortcut)
 
     def _focus_search(self) -> None:
         self._show_page(0)
-        self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        self.search.selectAll()
+        self.games.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.games.search.selectAll()
 
     def _show_page(self, index: int) -> None:
         self.pages.setCurrentIndex(index)
@@ -284,39 +249,57 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._layout_lower()
-        QTimer.singleShot(0, self._size_panes)
-
-    def _remember_splitter(self, *_args) -> None:
-        self._splitter_moved = True
-
-    def _size_panes(self) -> None:
-        """Until the user drags the divider: the lower pane gets what it needs, the table the rest."""
-        total = sum(self.splitter.sizes())
-        if self._splitter_moved or total <= 0:
-            return
-        lower = min(LOWER_HEIGHT, int(total * 0.58))
-        self.splitter.setSizes([total - lower, lower])
-
-    def _layout_lower(self) -> None:
-        """Side by side when wide; stacked (and scrollable) when narrow."""
-        narrow = self.width() < NARROW_WIDTH
         if hasattr(self, "status_right"):
-            self.status_right.setVisible(not narrow)  # the left status needs the room
-        wanted = QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
-        if self.lower_row.direction() != wanted:
-            self.lower_row.setDirection(wanted)
+            self.status_right.setVisible(self.width() >= 900)  # the left status needs the room
+        if hasattr(self, "title_bar"):
+            self.title_bar.counts.setVisible(self.width() >= 900)
+
+    # ---------------------------------------------------------------- lifecycle views
+
+    def _ctx(self, game) -> lifecycle.Ctx:
+        snap = self.state.snapshot
+        scanning = self.phase == "loading" and not self.demo
+        return lifecycle.Ctx(
+            writes_ok=snap.writes_ok and not self.demo, write_reason=snap.write_reason if not self.demo else DEMO_WRITES,
+            write_fix="Nothing is changed. You can still look at every game." if not self.demo else
+            "Nothing on this computer is read or changed.",
+            busy=self._is_busy() and not scanning, dirty=self.state.is_dirty(game.key),
+            stale=self._stale_snapshot or scanning)
+
+    def _view_of(self, game) -> lifecycle.View:
+        return lifecycle.view_of(game, self.state.snapshot.gpu, self._ctx(game))
 
     # ---------------------------------------------------------------- state -> widgets
 
     def refresh(self, message: str = "") -> None:
-        s = self.state
-        self.table.set_games(s.visible(), s.selected_key, s.sort_column, s.sort_descending)
-        self._refresh_selected()
-        self._refresh_empty()
+        self._render_games()
         self._refresh_controls()
         self._refresh_pages()
         self._refresh_status(message)
+
+    def _model(self) -> GamesModel:
+        s = self.state
+        game = s.selected
+        views = {g.key: self._view_of(g) for g in s.snapshot.games}
+        visible = s.visible()
+        banner = self.banners.get(game.key) if game else None
+        phase = {"loading": "scanning", "idle": "idle", "error": "error"}.get(self.phase, "ready")
+        return GamesModel(
+            games=visible, views=views, counts=s.counts(), filter=s.filter, hide_unsupported=s.hide_unsupported,
+            query=s.query, total=len(s.snapshot.games), selected=game, view=views.get(game.key) if game else None,
+            draft=s.draft(game.key) if game else None, dirty=bool(game and s.is_dirty(game.key)), gpu=s.gpu,
+            banner=banner, phase=phase, scan_text=self._scan_text,
+            scan_error=(f"The scan could not finish: {self.error}. Showing the previous results."
+                        if self.phase == "error" and s.snapshot.games else
+                        (f"{len(self.scan_errors)} warning(s) during the scan. Point at the status bar to read them."
+                         if self.scan_errors else "")),
+            busy=self._is_busy() and self.phase != "loading",
+            read_only=not s.snapshot.writes_ok or self.demo, select_mode=self.select_mode,
+            picked=frozenset(self.picked), batch_ok=s.snapshot.writes_ok and not self.demo,
+            batch_note=s.snapshot.write_reason or DEMO_WRITES)
+
+    def _render_games(self) -> None:
+        self.games.render(self._model())
 
     def _updates_running(self) -> bool:
         return "check_updates" in self._jobs.values()
@@ -333,6 +316,28 @@ class MainWindow(QMainWindow):
             return status
         return reconcile_updates(status, self.state.snapshot.games)
 
+    def _merge_live_updates(self) -> None:
+        """A live upstream check can find releases the local list did not know: mark those games, so the
+        badge, the filter counts, the tab count and the Updates page all describe the same games."""
+        status = self._known_updates
+        if status is None or not status.live:
+            return
+        rows: dict[str, list] = {}
+        for item in status.games:
+            if item.game_key and item.status == "update" and item.version:
+                rows.setdefault(item.game_key, []).append((item.label.replace(" (component)", "")
+                                                           .replace(" (XeMFG component)", ""),
+                                                           item.installed, item.available))
+        games = []
+        for g in self.state.snapshot.games:
+            found = rows.get(g.key)
+            if found and g.optiscaler.installed and not g.optiscaler.openfg and g.optiscaler.update != "available":
+                g = replace(g, optiscaler=replace(g.optiscaler, update="available", update_rows=tuple(found)))
+            games.append(g)
+        if tuple(games) != self.state.snapshot.games:
+            self.state.snapshot = replace(self.state.snapshot, games=tuple(games))
+            self.state._by_key = {g.key: g for g in games}
+
     def _refresh_pages(self) -> None:
         if not hasattr(self, "settings_page"):
             return
@@ -340,75 +345,36 @@ class MainWindow(QMainWindow):
         self.settings_page.show_settings(snapshot.settings, demo=self.demo)
         self.settings_page.show_sgdb(snapshot.sgdb, snapshot.games, demo=self.demo)
         self.settings_page.set_busy(self._is_busy())
+        self.maintenance_page.set_busy(self._is_busy() or self.demo)
         self._show_known_updates()
 
     def _show_known_updates(self) -> None:
-        """One source for the badge and the Updates rows, so they can never disagree."""
+        """One source for the tab count and the Updates rows, so they can never disagree."""
         snapshot = self.state.snapshot
         status = self._known_updates or snapshot.updates
-        self.settings_page.show_updates(status, demo=self.demo,
-                                        busy=self._is_busy() or self._updates_running())
-        if self._updates_error and self._known_updates is not None:
-            self.settings_page.show_updates_error(self._updates_error)
-        self.title_bar.set_update_badge(eligible_update_count(self._known_updates))
-
-    def _refresh_selected(self) -> None:
-        s = self.state
-        game = s.selected
-        key = game.key if game else None
-        self.details.show_game(game, self._failure_for(key), pending=s.is_dirty(key),
-                               stale=self._stale_snapshot)
-        self.config.show_game(game, s.draft(key) if key else None, s.gpu, fsr4_visible(s.gpu, game),
-                              s.is_dirty(key), "" if self.demo or (game and game.write_enabled) else NO_WRITES)
-        adoptable = bool(not self.demo and game and game.write_enabled and game.optiscaler.adoptable)
-        self.config.adopt.setVisible(adoptable)
-        self.config.adopt.setEnabled(adoptable and not self._is_busy())
-        if adoptable:
-            self.config.adopt.setToolTip(
-                "Take over this manual XeMFG setup. Only .xemfg/state.json and the registry are "
-                "written; you review the exact plan first. Existing files and OptiScaler.ini stay yours.")
-        if not self.demo and game and game.write_enabled:
-            self.config.apply.setEnabled(not self._is_busy() and not game.setup_blocked
-                                         and (s.is_dirty(key) or not game.optiscaler.installed))
-            self.config.restore.setEnabled(not self._is_busy() and game.optiscaler.installed)
-            self.config.apply.setToolTip("Shows every change for you to confirm before anything is written")
-            self.config.restore.setToolTip("Put the original files back and remove the setup. You confirm first.")
-
-    def _empty_message(self) -> str:
-        s = self.state
-        if self.phase == "loading" and not s.snapshot.games:
-            return "Scanning for games…"
-        if self.phase == "error" and not s.snapshot.games:
-            return f"The scan failed.\n{self.error}\nPress Scan to try again."
-        if self.phase == "idle":
-            return "Press Scan to look for games."
-        if not s.snapshot.games:
-            return ("No games were found.\nAdd a library folder or a single game, then scan again."
-                    + (f"\n{len(self.scan_errors)} scan warning(s). Point at the status bar to read them."
-                       if self.scan_errors else ""))
-        if not s.visible():
-            return f"No games match “{s.query}”."
-        return ""
-
-    def _refresh_empty(self) -> None:
-        text = self._empty_message()
-        self.empty.setText(text)
-        self.table_stack.setCurrentWidget(self.empty if text else self.table)
+        live = {}
+        if self._known_updates is not None and self._known_updates.live:
+            for item in self._known_updates.games:
+                if item.status == "update" and item.game_key and item.version:
+                    live.setdefault(item.game_key, []).append(
+                        (item.label.replace(" (component)", "").replace(" (XeMFG component)", ""),
+                         item.installed, item.available))
+        games = sorted((g for g in snapshot.games if self.state.base_of(g) == lifecycle.UPDATE
+                        or (g.key in live and offers_updates(g))), key=lambda g: g.title.casefold())
+        installed = sum(1 for g in snapshot.games if g.optiscaler.installed)
+        self.updates_page.render(
+            games, installed, status, writes_ok=snapshot.writes_ok and not self.demo,
+            write_reason=snapshot.write_reason or DEMO_WRITES, busy=self._is_busy(),
+            checking=self._updates_running(), error=self._updates_error if self._known_updates is not None else "",
+            dpr=self.devicePixelRatioF(), live_rows=live)
+        self.title_bar.set_update_count(len(games))
+        self.title_bar.set_counts(self.state.summary_text())
 
     def _refresh_controls(self) -> None:
-        if self.demo:
-            return
-        loading = self.phase == "loading"
-        busy = self._is_busy()
-        self.scan_button.setText("&Cancel" if loading else "&Scan")
-        self.scan_button.setToolTip("Cancel the scan" if loading else "Scan for games (F5)")
-        self.scan_button.setEnabled(not self._closing and not self._cancelling and (not busy or loading))
-        self.config.setEnabled(not busy)
-        for button in (self.add_library, self.add_game, self.manage_libraries):
-            button.setEnabled(not busy)
+        pass  # every control state comes from the lifecycle views and the models rendered above
 
     def _refresh_status(self, message: str = "") -> None:
-        text = self.state.status_text()
+        text = self.state.summary_text()
         if self.phase == "loading":
             text = "Scanning…" if self.state.snapshot.games == () else f"Scanning…  ·  {text}"
         imported = len(getattr(self.state.snapshot, "imported", ()) or ())
@@ -426,80 +392,180 @@ class MainWindow(QMainWindow):
 
     def _search_changed(self, text: str) -> None:
         self.state.set_query(text)
+        self._after_view_change()
+
+    def _set_filter(self, key: str) -> None:
+        self.state.filter = key
+        self._after_view_change()
+
+    def _hide_toggled(self, on: bool) -> None:
+        self.state.hide_unsupported = bool(on)
+        if on and self.state.filter == "unsupported":
+            self.state.filter = "all"
+        self._after_view_change()
+
+    def _after_view_change(self) -> None:
+        """Keep the selection when it is still listed; otherwise take the first listed game."""
+        visible = self.state.visible()
+        if self.state.selected_key not in {g.key for g in visible}:
+            self.state.select(visible[0].key if visible else None)
         self.refresh()
 
-    def _sort(self, column: int) -> None:
-        self.state.sort_by(column)
-        self.refresh()
-
-    def _select(self, key: str | None) -> None:
+    def _select(self, key) -> None:
         self.state.select(key)
-        self._refresh_selected()
+        self._render_games()
 
-    def _config_changed(self, field: str, value: str | None) -> None:
+    def _config_changed(self, field: str, value) -> None:
         key = self.state.selected_key
-        if key is None or self._is_busy() or (not self.demo and not self.state.selected.write_enabled):
+        game = self.state.selected
+        if key is None or game is None or self._is_busy() or not self._view_of(game).editable:
             return
         self.state.set_draft(key, field, value)
-        self._refresh_selected()
+        self._render_games()
+        self.title_bar.set_counts(self.state.summary_text())
 
-    def _apply(self) -> None:
+    # ---------------------------------------------------------------- select several (batch)
+
+    def _toggle_select(self, on: bool) -> None:
+        self.select_mode = bool(on)
+        self.picked.clear()
+        self.refresh()
+
+    def _toggle_pick(self, key: str) -> None:
+        self.picked ^= {key}
+        self._render_games()
+
+    def _pick_native(self) -> None:
+        self.picked |= {g.key for g in self.state.snapshot.games
+                        if g.compatibility.tier == "native-fg" and self.state.base_of(g) in (
+                            lifecycle.READY, lifecycle.READY_WARN)}
+        self._render_games()
+
+    def _start_batch(self, preview: bool) -> None:
+        """Each selected game that can be set up gets its own plan and its own confirmation, one after the
+        other. A game that cannot be set up is skipped and named; one failure or cancel never stops the rest."""
+        if self.demo or self._is_busy() or not self.picked:
+            return
+        games = [g for g in sorted(self.state.snapshot.games, key=lambda g: g.title.casefold()) if g.key in self.picked]
+        ok = [g for g in games if self.state.base_of(g) in (lifecycle.READY, lifecycle.READY_WARN)
+              and self._view_of(g).act(lifecycle.SETUP).enabled]
+        skipped = [f"{g.title} ({self._view_of(g).reason or self._view_of(g).short_badge})" for g in games
+                   if g not in ok]
+        self._batch_done = [(t, "skipped") for t in skipped]
+        if not ok:
+            self._batch_done = []
+            self.refresh("Nothing in the selection can be set up: " + "; ".join(skipped))
+            return
+        self._batch = [g.key for g in ok]
+        self._batch_preview = preview
+        self._batch_total = len(ok)
+        self._next_batch()
+
+    def _next_batch(self) -> None:
+        while self._batch:
+            key = self._batch.pop(0)
+            game = self.state.game(key)
+            if game is None:
+                continue
+            self.state.select(key)
+            self._last_action = lifecycle.PREVIEW if self._batch_preview else lifecycle.SETUP
+            op = "preview_game" if self._batch_preview else "apply_game"
+            if self._game_job(op, GameChange(key, self.state.draft(key)), self._last_action):
+                return
+        self._finish_batch()
+
+    def _finish_batch(self) -> None:
+        done = [r for r in self._batch_done if r[1] == "done"]
+        failed = [r for r in self._batch_done if r[1] == "failed"]
+        skipped = [r for r in self._batch_done if r[1] == "skipped"]
+        word = "previewed" if self._batch_preview else "set up"
+        self.picked.clear()
+        self.select_mode = False
+        self.refresh(f"Batch finished: {len(done)} {word}, {len(failed)} failed, {len(skipped)} skipped. "
+                     "Each game is reported on its own page.")
+
+    def _dispatch(self, aid: str) -> None:
         game = self.state.selected
-        if game is not None and game.setup_blocked and not self._is_busy():
-            # The scan snapshot still reports a setup blocker: never start a change from it.
-            self._refresh_status("Blocked at the last scan; nothing was changed. "
-                                 "Fix the blocker and select Scan to recheck.")
+        if game is None:
             return
-        if not self.demo:
-            if game is not None and game.write_enabled and not self._is_busy():
-                self._game_job("apply_game", GameChange(game.key, self.state.draft(game.key)))
-            elif not self._is_busy():
-                self._refresh_status("Game writes are locked; nothing was changed")
+        view = self._view_of(game)
+        action = next((a for a in view.actions if a.id == aid), None)
+        if action is None or not action.visible:
             return
-        draft = self.state.draft(game.key) if game else None
-        if game is None or draft is None or not self.state.is_dirty(game.key):
+        if not action.enabled:
+            self._refresh_status(action.why or "That action is not available now.")
             return
-        result = self.backend.apply(game, draft)
-        if result.ok:
-            self.state.mark_applied(game.key)
-        self.config.set_dirty(self.state.is_dirty(game.key))
-        self._refresh_status(result.message)
+        key = game.key
+        L = lifecycle
+        if aid == L.DISCARD:
+            self.state.restore(key)
+            self.banners.pop(key, None)
+            self.refresh("Edits discarded. Nothing was written.")
+        elif aid in (L.CHOOSE_EXE, L.CHANGE_EXE):
+            self._choose_executable()
+        elif aid == L.DETAILS:
+            self._evidence()
+        elif aid in (L.STATUS, L.DIAGNOSE):
+            self._report_job("game_report", ReportRequest(key, "status" if aid == L.STATUS else "diagnose"),
+                             "Reading the status…" if aid == L.STATUS else "Running diagnostics…")
+        elif aid in (L.FG_INPUT, L.FSR4):
+            self._switch(aid, game)
+        elif aid in JOB_OF:
+            self._start_action(aid, game)
 
-    def _adopt(self) -> None:
-        """Take over recognized manual XeMFG files: explicit, previewed and metadata-only."""
-        key = self.state.selected_key
-        if key is None:
+    def _switch(self, aid: str, game) -> None:
+        """Pick another input or FSR4 DLL, then run the ordinary Save Changes plan for that one field."""
+        field_name, options, heading = (
+            ("fg_input", game.input_options, "Switch Frame Generation Input") if aid == lifecycle.FG_INPUT else
+            ("fsr4", game.fsr4_options, "Change FSR4 DLL"))
+        draft = self.state.draft(game.key)
+        if draft is None:
             return
-        if not self.demo:
-            game = self.state.selected
-            if game and game.write_enabled and game.optiscaler.adoptable and not self._is_busy():
-                self._game_job("adopt_game", GameChange(key))
+        if self.state.is_dirty(game.key):
+            self._refresh_status("Save or discard your other changes first.")
             return
+        current = getattr(draft, field_name)
+        choices = [o for o in options if o.enabled and o.value != current]
+        if not choices:
+            return
+        row = self.pick_prompt(f"{heading} for {game.title}", [o.label for o in choices])
+        if row is None:
+            return
+        self.state.set_draft(game.key, field_name, choices[row].value)
+        if self._start_action(lifecycle.SAVE, game):
+            self._switching = True
+        else:
+            self.state.restore(game.key)
+            self.refresh()
 
-    def _restore(self) -> None:
-        key = self.state.selected_key
-        if key is None:
-            return
-        if not self.demo:
-            game = self.state.selected
-            if game and game.write_enabled and game.optiscaler.installed and not self._is_busy():
-                self._game_job("restore_game", GameChange(key))
-            return
-        self.state.restore(key)
-        self._refresh_selected()
-        self._refresh_status("Unapplied changes discarded")
+    def _start_action(self, aid: str, game) -> bool:
+        key = game.key
+        operation = JOB_OF[aid]
+        if self.demo or self._is_busy():
+            return False
+        if aid in (lifecycle.SETUP, lifecycle.SAVE, lifecycle.PREVIEW):
+            payload = GameChange(key, self.state.draft(key))
+        elif aid == lifecycle.UPDATE_A:
+            known = self._known_updates
+            items = tuple((i.component, i.version) for i in (known.games if known and known.live else ())
+                          if i.game_key == key and i.status == "update" and i.version)
+            payload = UpdateGame(key, items)
+        else:
+            payload = GameChange(key)
+        self._last_action = aid
+        return self._game_job(operation, payload, aid)
 
-    def _update_component(self, request) -> None:
-        """One explicit component update from the Updates page; never automatic."""
-        key = str(getattr(request, "key", "") or "")
-        game = self.state.game(key)
-        if self.demo or self._closing or self._is_busy():
-            return
-        if game is None or not game.write_enabled:
-            self._refresh_status("Component updates are locked here; nothing was changed")
-            return
-        if self._game_job("update_component", request):
-            self._update_request = request
+    def _retry(self, aid: str) -> None:
+        game = self.state.selected
+        if game is not None and aid:
+            self.banners.pop(game.key, None)
+            self._dispatch(aid)
+
+    def _dismiss_banner(self) -> None:
+        game = self.state.selected
+        if game is not None:
+            self.banners.pop(game.key, None)
+            self._render_games()
 
     def _failure_for(self, key: str | None) -> str:
         return self._failures.get(key, ("", ""))[0]
@@ -508,26 +574,38 @@ class MainWindow(QMainWindow):
         summary, exact = self._failures.get(key, ("", ""))
         return f"{summary}\nExact reason: {exact}" if exact else summary
 
-    def _game_job(self, operation, payload):
+    def _game_job(self, operation, payload, aid: str = ""):
         self._failures.pop(payload.key, None)
+        # The clicked action is about to disable or disappear. Park focus on the game list first, or Qt
+        # hands it to the next control (a setting, where an arrow key would change the value).
+        self.games.list.setFocus(Qt.FocusReason.OtherFocusReason)
         try:
             request = self.worker.submit(operation, payload)
         except RuntimeError as exc:
             log.exception("Could not submit %s", operation)
             reason = f"Could not start the change: {exc}"
             self._failures[payload.key] = (reason, str(exc))
-            self._refresh_selected()
-            self._refresh_status(reason)
+            self.banners[payload.key] = ("bad", f"Not completed. {reason}", aid)
+            self.refresh(reason)
             self._show_game_error(reason, str(exc))
             return False
         self._jobs[request] = operation
         self._active = request
         self._game_key = payload.key
-        self._refresh_selected()
-        self._refresh_controls()
-        self._refresh_pages()
-        self._refresh_status("Preparing preview…")
+        self.banners[payload.key] = ("warn", (WORKING.get(aid) or "Working…") + " Please wait.", "")
+        self.refresh("Preparing preview…")
         return True
+
+    def _report_job(self, operation: str, payload, message: str) -> None:
+        if self.demo or self._is_busy():
+            return
+        try:
+            request = self.worker.submit(operation, payload)
+        except RuntimeError as exc:
+            self._refresh_status(f"Could not start: {exc}")
+            return
+        self._jobs[request] = operation
+        self.refresh(message)
 
     def _evidence(self) -> None:
         game = self.state.selected
@@ -539,6 +617,60 @@ class MainWindow(QMainWindow):
                                 stale=self._stale_snapshot)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
+
+    def _default_show_report(self, report) -> None:
+        dialog = ReportDialog(report, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+        self._report_dialog = dialog
+
+    # ---------------------------------------------------------------- updates
+
+    def _update_from_page(self, key: str) -> None:
+        """Update… on the Updates page: open that game, then run the same previewed update."""
+        if self.state.game(key) is None:
+            return
+        self.state.filter = "all"
+        self.state.select(key)
+        self._show_page(0)
+        self.refresh()
+        self._dispatch(lifecycle.UPDATE_A)
+
+    def _update_all(self) -> None:
+        keys = [g.key for g in sorted(self.state.snapshot.games, key=lambda g: g.title.casefold())
+                if self.state.base_of(g) == lifecycle.UPDATE]
+        if not keys or self._is_busy():
+            return
+        self._queue = keys[1:]
+        self._start_update(keys[0])
+
+    def _start_update(self, key: str) -> None:
+        game = self.state.game(key)
+        if game is None:
+            self._advance_queue()
+            return
+        self.state.select(key)
+        self._start_action(lifecycle.UPDATE_A, game)
+
+    def _advance_queue(self) -> None:
+        while self._queue:
+            key = self._queue.pop(0)
+            game = self.state.game(key)
+            if game is not None and self.state.base_of(game) == lifecycle.UPDATE:
+                self._start_update(key)
+                return
+
+    def _update_component(self, request) -> None:
+        """One explicit component update by name (kept for callers that name the component)."""
+        key = str(getattr(request, "key", "") or "")
+        game = self.state.game(key)
+        if self.demo or self._closing or self._is_busy():
+            return
+        if game is None or not game.write_enabled:
+            self._refresh_status("Component updates are locked here; nothing was changed")
+            return
+        if self._game_job("update_component", request, lifecycle.UPDATE_A):
+            self._update_request = request
 
     # ---------------------------------------------------------------- scanning
 
@@ -554,7 +686,7 @@ class MainWindow(QMainWindow):
 
     def scan(self) -> None:
         if self.demo:
-            self.state.load(self.backend.scan())
+            self.state.load(self._demo_snapshot())
             self.refresh(message="Scan finished: demo data, no folders were read")
             return
         if self.phase == "loading" or self._is_busy():
@@ -575,10 +707,7 @@ class MainWindow(QMainWindow):
 
     def refresh_updates(self, automatic: bool = False) -> None:
         """Read upstream releases once; no manifest or game write, and no duplicate when busy."""
-        if self.demo:
-            self.settings_page.show_updates(self.state.snapshot.updates, demo=True, busy=False)
-            return
-        if self._closing or self._updates_running() or self._is_busy():
+        if self.demo or self._closing or self._updates_running() or self._is_busy():
             return  # one refresh at a time; unrelated work still does not block the check
         self._auto_updates_pending = False
         try:
@@ -590,7 +719,6 @@ class MainWindow(QMainWindow):
             self._refresh_status(f"Could not check upstream: {exc}")
             return
         self._jobs[request] = "check_updates"
-        self._refresh_controls()
         self._refresh_pages()
         self._refresh_status("Checking component releases in the background…" if automatic
                              else "Checking upstream component releases…")
@@ -610,53 +738,13 @@ class MainWindow(QMainWindow):
     def _completed(self, outcome) -> None:
         operation = self._jobs.pop(outcome.request_id, None)
         if operation == "check_updates":
-            report = outcome.report if outcome.status == "ok" else None
-            # live_status also returns a normal-looking result when upstream could not be read
-            # (live=False, with the failure in error/details). That is a failed check, not a
-            # current comparison, so it must never replace or clear the known update state.
-            if report is not None and getattr(report, "live", False):
-                self._known_updates = self._known_update_status(report)
-                self._updates_error = ""
-                self.state.snapshot = replace(self.state.snapshot, updates=self._known_updates)
-                self._refresh_pages()
-                self._refresh_status(self._known_updates.summary)
-            else:
-                reason = (str(getattr(report, "error", "") or outcome.error or outcome.status)
-                          if report is not None else (outcome.error or outcome.status))
-                self._updates_error = reason
-                if self._known_updates is not None:
-                    self._refresh_pages()
-                    self._refresh_status("Upstream check failed; showing the last known component state")
-                else:
-                    status = report if report is not None else LocalStatus(
-                        False, "Upstream component releases could not be read. Nothing was changed.",
-                        (f"Upstream check failed: {reason}",))
-                    self.settings_page.show_updates(status, demo=False, busy=False)
-                    self._refresh_status("Upstream check failed; nothing was changed")
-            self._refresh_controls()
-            self.settings_page.set_busy(self._is_busy())
+            self._check_completed(outcome)
             return
-        if operation in ("apply_game", "restore_game", "adopt_game", "update_component"):
-            self._active = None
-            request = self._update_request if operation == "update_component" else None
-            self._update_request = None
-            result = outcome.report
-            reason = str(getattr(result, "message", "") or outcome.error or outcome.status)
-            if outcome.status == "ok" and getattr(result, "ok", False):
-                if request is not None:
-                    self._known_updates = without_applied_update(self._known_updates, request)
-                    if self._known_updates is not None:
-                        self.state.snapshot = replace(self.state.snapshot, updates=self._known_updates)
-                self.state.restore(self._game_key)
-                self._stale_snapshot = True  # only the follow-up scan can confirm the new state
-            elif outcome.status in ("blocked", "error"):
-                reason = failure_message(outcome.error or reason, outcome.status == "blocked")
-                self._failures[self._game_key] = (reason, outcome.error or "")
-                self._show_game_error(reason, outcome.error, blocked=outcome.status == "blocked")
-            elif outcome.status == "cancelled" and self._failure_for(self._game_key):
-                reason = self._failure_for(self._game_key)
-            self._change_note = reason
-            self.scan()  # Always observe actual state after success, cancellation or rollback.
+        if operation in GAME_OPERATIONS:
+            self._game_completed(operation, outcome)
+            return
+        if operation in REPORT_OPERATIONS:
+            self._report_completed(operation, outcome)
             return
         if operation in ("add_root", "remove_root", "add_game", "set_executable", "save_settings"):
             self._change_completed(outcome)
@@ -679,10 +767,20 @@ class MainWindow(QMainWindow):
         if outcome.status == "ok":
             self.state.load(outcome.report.snapshot)
             self._scan_confirmed = True
+            self._merge_live_updates()
             self._known_updates = self._known_update_status(self._known_updates)
             self.scan_errors = tuple(outcome.report.errors)
             self.phase, self.error = "ready", ""
             self._stale_snapshot = False
+            if self.state.selected_key is None and not self.demo:
+                visible = self.state.visible()
+                if visible:  # first look at the library, or the selected game left it
+                    self.state.select(visible[0].key)
+            if self._pending_banner is not None:
+                key, tone, text, retry = self._pending_banner
+                self._pending_banner = None
+                if self.state.game(key) is not None:
+                    self.banners[key] = (tone, text + " Confirmed by a fresh scan.", retry)
             message = f"{note}  ·  Scan finished" if note else "Scan finished"
         elif outcome.status == "cancelled":
             self.phase = "ready" if self.state.snapshot.games else "idle"
@@ -691,7 +789,108 @@ class MainWindow(QMainWindow):
             self.phase, self.error = "error", outcome.error or outcome.status
             message = f"Scan failed: {self.error}"
         self.refresh(message=message)
+        if not self._first_focus_done and self.state.snapshot.games:
+            self._first_focus_done = True
+            QTimer.singleShot(0, self._initial_focus)
         self._after_scan()
+        if self._queue and not self._is_busy():
+            self._advance_queue()
+        elif (self._batch or self._batch_done) and not self._is_busy():
+            if self._batch:
+                self._next_batch()
+            else:
+                self._finish_batch()
+                self._batch_done = []
+
+    def _initial_focus(self) -> None:
+        focused = QApplication.focusWidget()
+        if focused is None or focused is self or focused in self.title_bar.tab_buttons.values():
+            self.games.focus_initial()
+
+    def _check_completed(self, outcome) -> None:
+        report = outcome.report if outcome.status == "ok" else None
+        # live_status also returns a normal-looking result when upstream could not be read
+        # (live=False, with the failure in error/details). That is a failed check, not a
+        # current comparison, so it must never replace or clear the known update state.
+        if report is not None and getattr(report, "live", False):
+            self._known_updates = self._known_update_status(report)
+            self._updates_error = ""
+            self.state.snapshot = replace(self.state.snapshot, updates=self._known_updates)
+            self._merge_live_updates()
+            self.refresh(message=self._known_updates.summary)
+        else:
+            reason = (str(getattr(report, "error", "") or outcome.error or outcome.status)
+                      if report is not None else (outcome.error or outcome.status))
+            self._updates_error = reason
+            if self._known_updates is not None:
+                self.refresh(message="Upstream check failed; showing the last known component state")
+            else:
+                status = report if report is not None else LocalStatus(
+                    False, "Upstream component releases could not be read. Nothing was changed.",
+                    (f"Upstream check failed: {reason}",))
+                self.state.snapshot = replace(self.state.snapshot, updates=status)
+                self.refresh(message="Upstream check failed; nothing was changed")
+
+    def _game_completed(self, operation: str, outcome) -> None:
+        self._active = None
+        request = self._update_request if operation == "update_component" else None
+        self._update_request = None
+        key, aid = self._game_key, self._last_action
+        result = outcome.report
+        reason = str(getattr(result, "message", "") or outcome.error or outcome.status)
+        ok = outcome.status == "ok" and bool(getattr(result, "ok", False))
+        written = bool(getattr(result, "written", False))
+        self.banners.pop(key, None)
+        queue_continues = bool(self._queue)
+        switching, self._switching = self._switching, False
+        if switching and not (ok and written):
+            self.state.restore(key)  # an unconfirmed switch must not linger as an unsaved edit
+            aid = ""  # nothing left for Retry to save
+        if ok and written:
+            if request is not None:
+                self._known_updates = without_applied_update(self._known_updates, request)
+            if operation == "update_game":
+                self._known_updates = without_game_updates(self._known_updates, key)
+            if self._known_updates is not None:
+                self.state.snapshot = replace(self.state.snapshot, updates=self._known_updates)
+            self.state.restore(key)
+            self._stale_snapshot = True  # only the follow-up scan can confirm the new state
+            self._pending_banner = (key, "ok", reason + ".", "")
+        elif ok:
+            # nothing was written: a closed preview or an empty plan
+            self.banners[key] = ("info", reason, "")
+        elif outcome.status in ("blocked", "error"):
+            reason = failure_message(outcome.error or reason, outcome.status == "blocked")
+            self._failures[key] = (reason, outcome.error or "")
+            self.banners[key] = ("bad", reason, aid)
+            self._show_game_error(reason, outcome.error, blocked=outcome.status == "blocked")
+            self._queue = []
+            queue_continues = False
+        elif outcome.status == "cancelled":
+            reason = self._failure_for(key) or reason
+            self.banners[key] = ("info", self._failure_for(key) or "Cancelled. Nothing was changed.", "")
+            self._queue = []
+            queue_continues = False
+        else:
+            self.banners[key] = ("info", reason, "")
+            self._queue = []
+            queue_continues = False
+        self._change_note = reason
+        if self._batch or self._batch_done:
+            title = (self.state.game(key).title if self.state.game(key) else key)
+            self._batch_done.append((title, "done" if ok else "failed" if outcome.status in ("blocked", "error")
+                                     else "skipped"))
+        self.scan()  # Always observe actual state after success, cancellation or rollback.
+        if not queue_continues:
+            self._queue = []
+
+    def _report_completed(self, operation: str, outcome) -> None:
+        report = outcome.report
+        if outcome.status == "ok" and report is not None:
+            self.refresh(message=report.title if getattr(report, "ok", True) else report.message)
+            self.show_report(report)
+        else:
+            self.refresh(message=f"Could not read the report: {outcome.error or outcome.status}")
 
     def _change_completed(self, outcome) -> None:
         """A saved folder, executable or default: report it, then rescans to show the real result."""
@@ -703,7 +902,6 @@ class MainWindow(QMainWindow):
             self.refresh(message=f"Not saved: {reason}")
             return
         self._change_note = reason or "Saved"
-        self._refresh_controls()
         self._refresh_pages()
         self.scan()
 
@@ -750,6 +948,9 @@ class MainWindow(QMainWindow):
             suffix = f" ({notice.done}/{notice.total})" if notice.kind == "progress" and notice.total else ""
             first = next(iter(notice.message.splitlines()), "")  # the status bar is one line
             self._refresh_status(first + suffix)
+            if self.phase == "loading" and notice.kind in ("log", "progress") and first:
+                self._scan_text = first
+                self.games.scan_text.setText(first)
 
     def _prompt(self, prompt) -> None:
         if prompt.request_id != self._active:
@@ -765,8 +966,7 @@ class MainWindow(QMainWindow):
             self.worker.cancel(prompt.request_id)
             log.exception("Could not show the decision for request %s", prompt.request_id)
             reason = f"Could not show the decision: {exc}"
-            if self._jobs.get(prompt.request_id) in ("apply_game", "restore_game", "adopt_game",
-                                                      "update_component"):
+            if self._jobs.get(prompt.request_id) in GAME_OPERATIONS:
                 self._failures[self._game_key] = (reason, str(exc))
             self._show_game_error(reason, str(exc))
         else:
@@ -782,8 +982,11 @@ class MainWindow(QMainWindow):
             expanded = bool(rest)
             review = decision_review(action="confirm", heading="Please confirm", sentence=first,
                                      technical=message if rest else "")
-        title = "Close launcher" if review.action == "launcher" else (
-            "XeMFG Helper" if review.action == "confirm" else "Review game changes")
+        return self.confirm_review(review, expanded)
+
+    def _default_confirm_review(self, review, expanded: bool = False) -> bool:
+        title = ("Close Launcher" if review.action == "launcher" else
+                 "XeMFG Helper" if review.action == "confirm" else review.heading or "Review Game Changes")
         dialog = ReviewDialog(review, self, title=title, expanded=expanded)
         try:
             return dialog.exec() == QDialog.DialogCode.Accepted
@@ -791,7 +994,7 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
     def _default_pick(self, message: str, options) -> int | None:
-        dialog = ChoiceDialog("Make a choice", message, options, self)
+        dialog = ChoiceDialog("Make a Choice", message, options, self)
         try:
             return dialog.ask()
         finally:
@@ -813,8 +1016,9 @@ class MainWindow(QMainWindow):
             except ValueError:
                 labels.append(path)
             paths.append(path)
-        dialog = ChoiceDialog("Choose the game executable", f"Which file starts {game.title}?", labels, self,
-                              title="Choose executable", confirm_label="Use this executable",
+        dialog = ChoiceDialog("Choose Executable", f"Which file starts {game.title}? The choice is saved in "
+                              "the app's settings. Game files are not changed.", labels, self,
+                              title="Choose Executable", confirm_label="Use This Executable",
                               technical="\n".join(str(p) for p in paths))
         try:
             row = dialog.ask()
@@ -834,31 +1038,27 @@ class MainWindow(QMainWindow):
             self._refresh_status(f"Not saved: {exc}")
             return False
         self._jobs[request] = operation
-        self._refresh_controls()
         if operation.startswith("sgdb_"):
             # Keep the current SteamGridDB status and games; a stale snapshot refresh would
             # disable Fetch and undo a just-toggled permission until the next scan finishes.
             self.settings_page.set_sgdb_busy(self._is_busy())
         else:
             self._refresh_pages()
+            self._render_games()
         self._refresh_status(message)
         return True
 
     def add_library_folder(self) -> bool:
+        """The one Add Game Folder entry: a folder that holds one game or a library of games."""
         if self.demo or self._is_busy():
             return False
-        path = self.pick_directory("Add a library folder to search")
+        path = self.pick_directory("Add a game folder or a library folder")
         if not path:
             return False
-        return self._change("add_root", path, "Saving the library folder…")
+        return self._change("add_root", path, "Saving the folder…")
 
     def add_game_folder(self) -> bool:
-        if self.demo or self._is_busy():
-            return False
-        path = self.pick_directory("Select a game folder")
-        if not path:
-            return False
-        return self._change("add_game", path, "Saving the game folder…")
+        return self.add_library_folder()
 
     def add_game_executable(self) -> bool:
         if self.demo or self._is_busy():
@@ -888,7 +1088,16 @@ class MainWindow(QMainWindow):
         self._change("save_settings", change, "Saving the defaults…")
 
     def _remove_root(self, path: str) -> None:
-        self._change("remove_root", path, "Removing the folder…")
+        """Stopping a scan is reversible and touches no game file, but it still asks first."""
+        norm = path.replace("\\", "/").rstrip("/") + "/"
+        owned = sum(1 for g in self.state.snapshot.games if g.install_dir.replace("\\", "/").startswith(norm))
+        review = decision_review(
+            action="confirm", heading="Stop Scanning This Folder",
+            sentence=(f"XeMFG will stop scanning {path}. {owned} game{'' if owned == 1 else 's'} may leave the list. "
+                      "Game files and install records stay as they are. Add the folder again to see them."),
+            confirm_label="Stop Scanning Folder", technical=path)
+        if self.confirm_review(review):
+            self._change("remove_root", path, "Removing the folder…")
 
     # ---------------------------------------------------------------- explicit SteamGridDB actions
 
@@ -934,7 +1143,6 @@ class MainWindow(QMainWindow):
         if background_only and not self._closing:
             # The launch check downloads nothing and changes nothing; closing must not wait on it.
             self._closing = True
-            self._refresh_controls()
             self._refresh_status("Closing…")
             self.worker.close()
             super().closeEvent(event)
@@ -942,7 +1150,6 @@ class MainWindow(QMainWindow):
         event.ignore()
         if not self._closing:
             self._closing = True
-            self._refresh_controls()
             self._refresh_status("Closing: waiting for the scan to stop…")
             self.worker.close()
 

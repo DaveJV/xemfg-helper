@@ -100,7 +100,7 @@ def finish(qtbot, window):
 def ready(qtbot, window):
     window.scan()
     finish(qtbot, window)
-    window.title_bar.tabs.button(1).click()  # show Settings, as the owner did
+    window.title_bar.tabs.button(3).click()  # show Settings, as the owner did
     qtbot.wait(0)
 
 
@@ -116,10 +116,11 @@ def item_pixel(view, row: int):
     return image.pixelColor(round((rect.right() - 8) * dpr), round(rect.center().y() * dpr))
 
 
-def test_refresh_disable_parks_focus_off_the_settings_file(env, qtbot, monkeypatch):
+def test_check_again_disable_parks_focus_on_the_updates_page(env, qtbot, monkeypatch):
     window = env({"roots": ["C:/Games"]})
     ready(qtbot, window)
-    page = window.settings_page
+    window.title_bar.tabs.button(1).click()
+    page = window.updates_page
     entered, release = Event(), Event()
 
     def live_status(_ctx, _version):
@@ -128,23 +129,16 @@ def test_refresh_disable_parks_focus_off_the_settings_file(env, qtbot, monkeypat
         return LocalStatus(True, "Upstream checked.", ("XeMFG Helper: test",), live=True)
 
     monkeypatch.setattr(production, "live_status", live_status)
-    page.updates_section.refresh.setFocus(Qt.FocusReason.TabFocusReason)
-    assert page.updates_section.refresh.hasFocus()
-    qtbot.mouseClick(page.updates_section.refresh, Qt.MouseButton.LeftButton)
+    page.check.setFocus(Qt.FocusReason.TabFocusReason)
+    assert page.check.hasFocus()
+    qtbot.mouseClick(page.check, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(entered.is_set, timeout=5000)
-    assert not page.updates_section.refresh.isEnabled()  # genuine busy gate
-
-    # The old behaviour: focus moved to the next tab stop and selected the whole path.
-    assert QApplication.focusWidget() is page.scroll
-    assert not page.config_path.hasFocus()
-    assert page.config_path.selectedText() == ""
-    assert page.roots.currentRow() == -1 and not page.roots.hasFocus()
-
+    assert not page.check.isEnabled()  # genuine busy gate
+    assert QApplication.focusWidget() is page.scroll  # not the next tab stop, not the nav row
     release.set()
     finish(qtbot, window)
-    assert page.updates_section.refresh.isEnabled()
-    qtbot.waitUntil(page.updates_section.refresh.hasFocus, timeout=2000)
-    assert page.config_path.selectedText() == ""
+    assert page.check.isEnabled()
+    qtbot.waitUntil(page.check.hasFocus, timeout=2000)
 
 
 def test_save_defaults_disable_keeps_the_library_unselected(env, qtbot):
@@ -218,6 +212,7 @@ def test_blank_clicks_clear_focus_but_keep_a_subdued_library_selection(env, qtbo
     assert page.roots.currentRow() == 1 and page.remove_root.isEnabled()
 
     # Remove selected is still reachable and activatable from the keyboard.
+    window.confirm_review = lambda review, expanded=False: True  # the stop-scanning confirmation
     page.remove_root.setFocus(Qt.FocusReason.TabFocusReason)
     qtbot.keyClick(page.remove_root, Qt.Key.Key_Space)
     finish(qtbot, window)
@@ -227,23 +222,26 @@ def test_blank_clicks_clear_focus_but_keep_a_subdued_library_selection(env, qtbo
 
 
 def update_fixture(env, qtbot, count: int = 2):
-    """A disposable window showing real Update rows for disposable games."""
+    """A disposable window showing real Update rows for disposable managed games."""
+    from xemfg.gui.contracts import Compatibility, GameEntry, OptiScalerStatus, Readiness
+
     window = env({"roots": ["C:/Games"]})
     ready(qtbot, window)
-    page = window.settings_page
-    items = tuple(
-        UpdateItem("mfgu", "MFG Unlocker (XeMFG component)", "v1.7.2", "v1.7.3", "update",
-                   version="v1.7.3", game_key=f"root:/games/Game {index}",
-                   game_title=f"Game {index}")
-        for index in range(count))
-    status = LocalStatus(True, f"Upstream checked. {count} component updates available.",
-                         ("XeMFG Helper (application): test",), games=items, live=True)
-    window._known_updates = status
-    window.state.snapshot = replace(window.state.snapshot, updates=status)
+    games = tuple(
+        GameEntry(f"root:/games/Game {i}", f"Game {i}", (), "G.exe", f"C:/games/Game {i}",
+                  Compatibility("native-fg", "s"),
+                  OptiScalerStatus(True, "Managed", update="available",
+                                   update_rows=(("MFG Unlocker", "v1.7.2", "v1.7.3"),)),
+                  readiness=Readiness("review", "ok"))
+        for i in range(count))
+    window.state.snapshot = replace(window.state.snapshot, games=games, writes_ok=True)
+    window.state._by_key = {g.key: g for g in games}
     window._refresh_pages()
-    buttons = page.updates_section.update_rows.findChildren(QPushButton)
+    window.title_bar.tabs.button(1).click()
+    page = window.updates_page
+    buttons = [button for _row, button in page.rows.values()]
     assert len(buttons) == count and all(button.isEnabled() for button in buttons)
-    return window, page, items, buttons
+    return window, page, games, buttons
 
 
 def test_rebuilt_update_rows_park_focus_instead_of_jumping_to_navigation(env, qtbot):
@@ -257,30 +255,7 @@ def test_rebuilt_update_rows_park_focus_instead_of_jumping_to_navigation(env, qt
     qtbot.wait(0)
     assert QApplication.focusWidget() is page.scroll
     assert not games_tab.hasFocus()
-    qtbot.keyClick(page.scroll, Qt.Key.Key_Space)
     assert window.pages.currentWidget() is page
-
-
-def test_clicking_update_keeps_focus_on_settings_during_the_rebuild(env, qtbot, monkeypatch):
-    window, page, items, buttons = update_fixture(env, qtbot, count=1)
-    games_tab = window.title_bar.tabs.button(0)
-    game = SimpleNamespace(key=items[0].game_key, write_enabled=True)
-    monkeypatch.setattr(window.state, "game", lambda key: game if key == game.key else None)
-    monkeypatch.setattr(window, "_refresh_selected", lambda: None)
-    monkeypatch.setattr(window.worker, "submit", lambda *args, **kwargs: 4242)
-
-    buttons[0].setFocus(Qt.FocusReason.TabFocusReason)
-    assert buttons[0].hasFocus()
-    qtbot.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
-    qtbot.wait(0)
-
-    assert 4242 in window._jobs  # the click started the explicit update path
-    assert QApplication.focusWidget() is page.scroll
-    assert not games_tab.hasFocus()
-    qtbot.keyClick(page.scroll, Qt.Key.Key_Space)
-    assert window.pages.currentWidget() is page
-    window._jobs.clear()
-    window._active = None
 
 
 def test_settings_file_path_selects_and_copies_and_tab_order_is_unchanged(env, qtbot):

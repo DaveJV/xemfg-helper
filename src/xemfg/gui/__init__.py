@@ -12,8 +12,9 @@ Layout of the package:
     fixtures.py    SYNTHETIC data and a backend that only reads it (no Qt, no I/O)
     bridge.py      worker-owned read-only adapter plus the explicit configuration operations
     core_worker.py one serial Context owner with queued Qt delivery
-    art.py, theme.py, frame.py, title_bar.py, games_table.py, details.py,
-    settings_page.py, updates_page.py, main_window.py, app.py
+    lifecycle.py   one state, badges and action set per game from the scan evidence (no Qt)
+    art.py, theme.py, frame.py, title_bar.py, widgets.py, games_page.py, updates_page.py,
+    maintenance_page.py, settings_page.py, report_dialog.py, main_window.py, app.py
                    the PySide6 widgets
 
 It is a windowed application with no console dependency. Entry points (PySide6 must already be

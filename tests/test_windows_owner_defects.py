@@ -43,24 +43,3 @@ def test_settings_tokens_roundtrip(qtbot):
         assert page.fsr4.currentData() == choice.value
         assert page.fsr4.currentText() == choice.label
 
-def test_visible_installation_statuses_sort_filter_and_accessibility(qtbot):
-    from PySide6.QtCore import Qt
-    from xemfg.gui.contracts import GameEntry, Compatibility, OptiScalerStatus, Snapshot, RenderGpu
-    from xemfg.gui.games_table import GamesModel
-    from xemfg.gui.state import GamesState, INSTALLED
-    entries = tuple(GameEntry(str(i), label, (), "Game.exe", "fixture",
-        Compatibility("native-fg", "Supported"), status)
-        for i, (label, status) in enumerate((
-            ("Cyberpunk", OptiScalerStatus(True, "Managed")),
-            ("FFXVI", OptiScalerStatus(False, "Import deferred", manual_xemfg=True)),
-            ("Plain", OptiScalerStatus(False, "Not installed")))))
-    model = GamesModel()
-    model.set_games(list(entries))
-    for i, expected in enumerate(("Managed", "Existing setup", "Not installed")):
-        assert model.data(model.index(i, INSTALLED), Qt.AccessibleTextRole) == expected
-    state = GamesState(Snapshot(entries, RenderGpu("GPU", "AMD", True)))
-    state.set_query("existing setup")
-    assert [g.title for g in state.visible()] == ["FFXVI"]
-    state.set_query("")
-    state.sort_by(INSTALLED, False)
-    assert [g.title for g in state.visible()] == ["FFXVI", "Cyberpunk", "Plain"]
